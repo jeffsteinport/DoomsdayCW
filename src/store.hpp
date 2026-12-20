@@ -63,6 +63,16 @@ struct MacroButton {
     std::string text;
 };
 
+struct RelayItem {
+    int64_t id = 0;
+    int64_t time_utc_ms = 0;
+    int64_t burst_id = 0;
+    std::string text;     ///< raw decoded CW that was stored
+    std::string status;   ///< stored | forwarded | dropped | failed
+    std::string note;
+};
+
+
 class Store {
 public:
     /// Open or create the database. Use ":memory:" for a temporary database.
@@ -89,6 +99,13 @@ public:
 
     const std::string& path() const;
 
+    /// Phase 4 relay queue.
+    int64_t add_relay(const RelayItem& r);
+    bool set_relay_status(int64_t id, const std::string& status, const std::string& note);
+    /// Items with the given status, oldest first.
+    std::vector<RelayItem> relay_items(const std::string& status, int limit) const;
+    std::vector<RelayItem> recent_relay(int limit) const;
+
     /// Phase 3 saved custom message buttons (typed English or CW text).
     int64_t add_macro(const std::string& label, const std::string& text);
     bool delete_macro(int64_t id);
@@ -98,11 +115,27 @@ public:
     int64_t add_contact(const ContactEntry& e);
     /// Most recent contact log entries, oldest first.
     std::vector<ContactEntry> recent_contacts(int limit) const;
+    /// Update the status, CW text, English and note of a contact log entry
+    /// (for example a held or queued message that has now been sent), so the
+    /// log keeps one line per message instead of one per stage.
+    bool update_contact(int64_t id, const std::string& status, const std::string& text,
+                        const std::string& english, const std::string& note);
+    /// Update only the status and note of a contact log entry.
+    bool update_contact_status(int64_t id, const std::string& status, const std::string& note);
+    /// On startup: messages logged as held or queued by an earlier run were
+    /// never sent (held messages are dropped when the program stops).
+    int mark_unsent_pending();
+
+    /// Small saved settings (meta table), for example the identification timer.
+    void set_meta(const std::string& key, const std::string& value);
+    std::string get_meta(const std::string& key) const;
 
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// One stored message waiting to be forwarded by the relay (Phase 4).
 
 /// JSON text for one record (UTF-8, escaped).
 std::string burst_to_json(const BurstRecord& r);

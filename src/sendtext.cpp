@@ -36,7 +36,8 @@ const Rule kRules[] = {
     // Calling
     {"calling any station", "CQ"}, {"calling cq", "CQ"}, {"calling all stations", "CQ"},
     {"who is calling me", "QRZ"}, {"who is calling", "QRZ"},
-    {"this is", "DE"}, {"from", "DE"},
+    // "this is" is not converted to DE: in ordinary English ("this is a test") it is not an identification.
+    {"from", "DE"},
     // Common words
     {"please", "PSE"}, {"thanks", "TNX"}, {"thank you", "TNX"}, {"many thanks", "TNX"},
     {"for", "FER"}, {"your", "UR"}, {"you are", "UR"}, {"you're", "UR"}, {"yours", "URS"},

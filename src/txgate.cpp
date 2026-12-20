@@ -18,6 +18,7 @@
 namespace dcw {
 
 std::string TxGate::refusal(const char* what) const {
+    if (lockout()) return std::string(what) + " refused: the transmit lockout is on";
     if (enabled_) return {};
     return std::string(what) + " refused: sending is not enabled (start with --enable-tx to allow it)";
 }

@@ -19,6 +19,7 @@
 
 #include <sstream>
 #include <vector>
+#include <algorithm>
 
 namespace dcw {
 
@@ -110,6 +111,17 @@ void IdentificationTracker::note_sent(double now_s, bool identified, bool ends) 
         have_ref_ = true;
         ref_s_ = now_s;
     }
+}
+
+double IdentificationTracker::since_ref_s(double now_s) const {
+    if (!in_contact_ || !have_ref_) return -1;
+    return std::max(0.0, now_s - ref_s_);
+}
+
+void IdentificationTracker::restore(bool in_contact, double since_ref_s, double now_s) {
+    in_contact_ = in_contact;
+    have_ref_ = in_contact;
+    ref_s_ = now_s - std::max(0.0, since_ref_s);
 }
 
 }  // namespace dcw

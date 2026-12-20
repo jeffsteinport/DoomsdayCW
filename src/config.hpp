@@ -43,6 +43,7 @@ struct StationConfig {
     std::string key_device; ///< serial port whose DTR/RTS keys the radio, empty if none
     std::string key_line = "dtr";  ///< dtr or rts
     bool invert_key = false;       ///< key when the line is low
+    bool tx_lockout = false;       ///< hard transmit lockout (Phase 4)
     std::string path;       ///< file that was read, empty if none
     bool loaded = false;
     std::vector<std::string> warnings;

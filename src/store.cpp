@@ -14,6 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include "store.hpp"
+#include "sendtext.hpp"
 #include "tz.hpp"
 
 #include <sqlite3.h>
@@ -68,7 +69,15 @@ CREATE TABLE IF NOT EXISTS macros (
     label  TEXT NOT NULL,
     text   TEXT NOT NULL
 );
-INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '2');
+CREATE TABLE IF NOT EXISTS relay_queue (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    time_utc_ms  INTEGER NOT NULL,
+    burst_id     INTEGER NOT NULL DEFAULT 0,
+    text         TEXT    NOT NULL DEFAULT '',
+    status       TEXT    NOT NULL DEFAULT 'stored',
+    note         TEXT    NOT NULL DEFAULT ''
+);
+INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '3');
 )sql";
 
 [[noreturn]] void fail(sqlite3* db, const std::string& what) {
@@ -276,6 +285,7 @@ std::string burst_to_json(const BurstRecord& r) {
     o += "\"marked_text\":\"" + json_escape(r.marked_text.empty() ? r.raw_text : r.marked_text) + "\",";
     o += "\"time_utc\":\"" + json_escape(utc_time_string(r.time_utc_ms)) + "\",";
     o += "\"time_zone\":\"" + json_escape(zone_time_string(r.time_utc_ms)) + "\",";
+    o += "\"english\":\"" + json_escape(prepare_send(r.raw_text, true).english) + "\",";
     o += "\"llm_status\":\"" + json_escape(r.llm_status) + "\",";
     o += "\"llm_text\":\"" + json_escape(r.llm_text) + "\",";
     o += "\"llm_model\":\"" + json_escape(r.llm_model) + "\",";
@@ -319,6 +329,134 @@ int64_t Store::add_contact(const ContactEntry& e) {
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) fail(impl_->db, "contact insert");
     return sqlite3_last_insert_rowid(impl_->db);
+}
+
+bool Store::update_contact(int64_t id, const std::string& status, const std::string& text,
+                          const std::string& english, const std::string& note) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "UPDATE contact_log SET status=?, text=?, english=?, note=? WHERE id=?";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare contact update");
+    bind_text(st, 1, status);
+    bind_text(st, 2, text);
+    bind_text(st, 3, english);
+    bind_text(st, 4, note);
+    sqlite3_bind_int64(st, 5, id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "contact update");
+    return sqlite3_changes(impl_->db) > 0;
+}
+
+bool Store::update_contact_status(int64_t id, const std::string& status, const std::string& note) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "UPDATE contact_log SET status=?, note=? WHERE id=?";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare contact update");
+    bind_text(st, 1, status);
+    bind_text(st, 2, note);
+    sqlite3_bind_int64(st, 3, id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "contact update");
+    return sqlite3_changes(impl_->db) > 0;
+}
+
+int Store::mark_unsent_pending() {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    char* err = nullptr;
+    int rc = sqlite3_exec(impl_->db,
+        "UPDATE contact_log SET status='not_sent', note='Not sent: the program stopped while this message was waiting.' "
+        "WHERE direction='tx' AND status IN ('held','queued')", nullptr, nullptr, &err);
+    if (rc != SQLITE_OK) { std::string e = err ? err : "error"; sqlite3_free(err); throw std::runtime_error("contact log: " + e); }
+    return sqlite3_changes(impl_->db);
+}
+
+void Store::set_meta(const std::string& key, const std::string& value) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare meta write");
+    bind_text(st, 1, key);
+    bind_text(st, 2, value);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "meta write");
+}
+
+std::string Store::get_meta(const std::string& key) const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "SELECT value FROM meta WHERE key=?";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare meta read");
+    bind_text(st, 1, key);
+    std::string v;
+    if (sqlite3_step(st) == SQLITE_ROW) v = col_text(st, 0);
+    sqlite3_finalize(st);
+    return v;
+}
+
+int64_t Store::add_relay(const RelayItem& r) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "INSERT INTO relay_queue(time_utc_ms, burst_id, text, status, note) VALUES (?,?,?,?,?)";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare relay insert");
+    sqlite3_bind_int64(st, 1, r.time_utc_ms ? r.time_utc_ms : now_utc_ms());
+    sqlite3_bind_int64(st, 2, r.burst_id);
+    bind_text(st, 3, r.text);
+    bind_text(st, 4, r.status.empty() ? "stored" : r.status);
+    bind_text(st, 5, r.note);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "relay insert");
+    return sqlite3_last_insert_rowid(impl_->db);
+}
+
+bool Store::set_relay_status(int64_t id, const std::string& status, const std::string& note) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql = "UPDATE relay_queue SET status=?, note=? WHERE id=?";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare relay update");
+    bind_text(st, 1, status);
+    bind_text(st, 2, note);
+    sqlite3_bind_int64(st, 3, id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "relay update");
+    return sqlite3_changes(impl_->db) > 0;
+}
+
+static std::vector<RelayItem> read_relay(sqlite3* db, const char* sql, const std::string* status, int limit) {
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != SQLITE_OK) throw std::runtime_error("prepare relay select");
+    int i = 1;
+    if (status) sqlite3_bind_text(st, i++, status->c_str(), int(status->size()), SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, i, limit);
+    std::vector<RelayItem> out;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        RelayItem r;
+        r.id = sqlite3_column_int64(st, 0);
+        r.time_utc_ms = sqlite3_column_int64(st, 1);
+        r.burst_id = sqlite3_column_int64(st, 2);
+        auto txt = [&](int c) { const unsigned char* t = sqlite3_column_text(st, c); return t ? std::string(reinterpret_cast<const char*>(t)) : std::string(); };
+        r.text = txt(3);
+        r.status = txt(4);
+        r.note = txt(5);
+        out.push_back(r);
+    }
+    sqlite3_finalize(st);
+    return out;
+}
+
+std::vector<RelayItem> Store::relay_items(const std::string& status, int limit) const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return read_relay(impl_->db, "SELECT id, time_utc_ms, burst_id, text, status, note FROM relay_queue WHERE status=? ORDER BY id ASC LIMIT ?", &status, limit);
+}
+
+std::vector<RelayItem> Store::recent_relay(int limit) const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    auto v = read_relay(impl_->db, "SELECT id, time_utc_ms, burst_id, text, status, note FROM (SELECT * FROM relay_queue ORDER BY id DESC LIMIT ?) ORDER BY id ASC", nullptr, limit);
+    return v;
 }
 
 std::vector<ContactEntry> Store::recent_contacts(int limit) const {

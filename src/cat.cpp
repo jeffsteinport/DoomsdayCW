@@ -192,7 +192,7 @@ CatResult CatRig::get_ptt(bool& on) {
 }
 
 CatResult CatRig::set_ptt(bool on, const TxGate& gate) {
-    if (on && !gate.enabled()) return fail(gate.refusal("PTT on"));
+    if (on && !gate.allowed()) return fail(gate.refusal("PTT on"));
     if (!impl_->open) return fail("rig not open");
     int rc = rig_set_ptt(impl_->rig, RIG_VFO_CURR, on ? RIG_PTT_ON : RIG_PTT_OFF);
     if (rc != RIG_OK) return fail(std::string("set PTT ") + (on ? "on: " : "off: ") + herr(rc));

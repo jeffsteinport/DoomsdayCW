@@ -105,7 +105,7 @@ endif()
     VERBATIM)
 
   add_executable(dcw-station tools/dcw-station.cpp src/store.cpp src/llm.cpp src/http_server.cpp
-                 src/sendtext.cpp src/config.cpp src/replies.cpp src/stationid.cpp src/tz.cpp src/txgate.cpp
+                 src/sendtext.cpp src/config.cpp src/replies.cpp src/stationid.cpp src/idstate.cpp src/tz.cpp src/txgate.cpp
                  src/cat.cpp src/detect.cpp src/keyer.cpp
                  ${DCW_WEB_HDR})
   target_include_directories(dcw-station PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${SQLite3_INCLUDE_DIRS})
@@ -144,7 +144,7 @@ else()
 endif()
 
 
-add_library(dcw_tx STATIC src/txgate.cpp src/sendtext.cpp src/keyer.cpp src/cat.cpp src/config.cpp src/replies.cpp src/stationid.cpp src/tz.cpp src/detect.cpp src/llm.cpp)
+add_library(dcw_tx STATIC src/txgate.cpp src/sendtext.cpp src/keyer.cpp src/cat.cpp src/config.cpp src/replies.cpp src/stationid.cpp src/idstate.cpp src/tz.cpp src/detect.cpp src/llm.cpp)
 target_include_directories(dcw_tx PUBLIC src)
 target_compile_options(dcw_tx PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(dcw_tx PRIVATE dcw_core)
@@ -172,7 +172,7 @@ if(BUILD_TESTING)
   add_test(NAME streaming_decode COMMAND dcw-stream-tests)
 
   if(SQLite3_FOUND)
-    add_executable(dcw-store-tests tests/test_store.cpp src/store.cpp src/tz.cpp)
+    add_executable(dcw-store-tests tests/test_store.cpp src/store.cpp src/tz.cpp src/sendtext.cpp src/llm.cpp)
     target_include_directories(dcw-store-tests PRIVATE ${SQLite3_INCLUDE_DIRS})
     target_link_libraries(dcw-store-tests PRIVATE dcw_core ${SQLite3_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
     add_test(NAME storage COMMAND dcw-store-tests)

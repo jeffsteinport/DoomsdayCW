@@ -114,7 +114,7 @@ KeyerResult key_text(const std::string& cw_text, KeyOutput& out, const TxGate& g
     if (state) r.planned_changes.push_back({t, false});
     r.planned_seconds = t;
 
-    if (!gate.enabled()) {
+    if (!gate.allowed()) {
         r.error = gate.refusal("keying");
         return r;
     }

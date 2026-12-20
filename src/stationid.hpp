@@ -66,6 +66,14 @@ public:
     bool in_contact() const { return in_contact_; }
     double interval_s() const { return interval_; }
 
+    /// Seconds since the reference time (last identification, or the first
+    /// send of the contact), or -1 if not in a contact. Used to save the
+    /// timer so it survives a restart.
+    double since_ref_s(double now_s) const;
+    /// Restore a saved state: in a contact, with the reference time
+    /// since_ref_s seconds before now_s.
+    void restore(bool in_contact, double since_ref_s, double now_s);
+
 private:
     double interval_;
     bool in_contact_ = false;

@@ -22,6 +22,7 @@
 // DTR/RTS keyer both check it. Turning PTT off and releasing the key are
 // always allowed. A hard TX lockout (for unattended relay) is planned for
 // Phase 4; this gate is the Phase 3 safeguard.
+#include <atomic>
 #include <string>
 
 namespace dcw {
@@ -31,7 +32,10 @@ public:
     TxGate() = default;
     explicit TxGate(bool enabled) : enabled_(enabled) {}
 
+    /// True if the operator allowed sending with --enable-tx (regardless of the lockout).
     bool enabled() const { return enabled_; }
+    /// True if sending may happen now: allowed by --enable-tx and not locked out.
+    bool allowed() const { return enabled_ && !lockout_.load(); }
     /// Explicit operator action, e.g. the --enable-tx option.
     void enable() { enabled_ = true; }
     void disable() { enabled_ = false; }
@@ -39,8 +43,14 @@ public:
     /// Empty if transmitting is allowed, otherwise the reason it is refused.
     std::string refusal(const char* what) const;
 
+    /// Hard transmit lockout (Phase 4). While set, nothing may transmit even
+    /// if --enable-tx was given. Can be changed while the program runs.
+    void set_lockout(bool on) { lockout_ = on; }
+    bool lockout() const { return lockout_.load(); }
+
 private:
     bool enabled_ = false;
+    std::atomic<bool> lockout_{false};
 };
 
 }  // namespace dcw

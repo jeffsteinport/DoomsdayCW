@@ -93,6 +93,10 @@ StationConfig load_config(const std::string& path) {
             for (auto& ch : v) ch = char(std::tolower((unsigned char)ch));
             if (v == "dtr" || v == "rts") c.key_line = v;
             else c.warnings.push_back("line " + std::to_string(n) + ": key_line must be dtr or rts");
+        } else if (key == "tx_lockout" || key == "lockout") {
+            std::string v = val;
+            for (auto& ch : v) ch = char(std::tolower((unsigned char)ch));
+            c.tx_lockout = (v == "1" || v == "yes" || v == "true" || v == "on");
         } else if (key == "invert_key") {
             std::string v = val;
             for (auto& ch : v) ch = char(std::tolower((unsigned char)ch));

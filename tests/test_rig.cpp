@@ -35,7 +35,9 @@
 #include "config.hpp"
 #include "replies.hpp"
 #include "stationid.hpp"
+#include "idstate.hpp"
 #include <fstream>
+#include <filesystem>
 #include "keyer.hpp"
 #include "sendtext.hpp"
 #include "txgate.hpp"
@@ -387,6 +389,49 @@ static void test_id_tracker() {
     CHECK(!id.id_added && id.cw == "R R TNX", "no call sign, none invented");
 }
 
+void test_lockout_and_saved_id() {
+    std::printf("\nHard transmit lockout and saved identification state\n");
+    TxGate g(true);
+    CHECK(g.allowed(), "enabled gate allows sending");
+    g.set_lockout(true);
+    CHECK(g.enabled() && !g.allowed(), "lockout overrides --enable-tx");
+    CHECK(g.refusal("keying").find("lockout") != std::string::npos, "refusal names the lockout");
+    RecordingKeyOutput rec;
+    KeyerResult kr = key_text("TEST", rec, g, KeyerOptions{});
+    CHECK(!kr.ok && rec.changes().empty(), "keyer refuses while locked out");
+    g.set_lockout(false);
+    CHECK(g.allowed(), "lockout can be released");
+    TxGate off;
+    off.set_lockout(false);
+    CHECK(!off.allowed(), "releasing the lockout does not enable sending");
+
+    IdentificationTracker t;
+    t.note_sent(100, true, false);
+    CHECK(std::fabs(t.since_ref_s(400) - 300) < 1e-9, "seconds since reference");
+    IdentificationTracker u;
+    u.restore(true, 590, 1000);
+    CHECK(!u.due(1005), "restored timer not yet due");
+    CHECK(u.due(1011), "restored timer becomes due at 10 minutes");
+    IdentificationTracker v;
+    v.restore(false, 5000, 0);
+    CHECK(!v.due(100), "restored 'not in contact' is never due");
+
+    namespace fs = std::filesystem;
+    fs::path dir = fs::temp_directory_path() / "dcw-idstate-tests";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::string path = id_state_path((dir / "config").string());
+    CHECK(!load_id_state(path, "K2ABC").valid, "missing state file is not valid");
+    CHECK(save_id_state(path, "K2ABC", true, 123456789), "state saved");
+    SavedIdState st = load_id_state(path, "K2ABC");
+    CHECK(st.valid && st.in_contact && st.ref_utc_ms == 123456789, "state read back");
+    CHECK(!load_id_state(path, "W1AW").valid, "state saved for another call sign is ignored");
+    fs::remove_all(dir);
+
+    CHECK(prepare_send("this is a test").cw == "THIS IS A TEST", "'this is' is not turned into DE: %s",
+          prepare_send("this is a test").cw.c_str());
+}
+
 int main() {
     std::printf("DoomsdayCW Phase 3 tests (simulated rig and lines, no real radio)\n\n");
     test_send_text();
@@ -395,6 +440,7 @@ int main() {
     test_cat();
     test_config_replies_id();
     test_id_tracker();
+    test_lockout_and_saved_id();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

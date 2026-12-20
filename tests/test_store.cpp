@@ -87,6 +87,46 @@ int main() {
         s.add_burst(a);
         check(s.count() == 1, "in-memory database works");
     }
+    {
+        Store s((dir / "contact.sqlite").string());
+        ContactEntry e;
+        e.direction = "tx";
+        e.status = "held";
+        e.typed = "hello";
+        e.text = "HELLO";
+        int64_t id = s.add_contact(e);
+        check(s.update_contact(id, "sent", "HELLO", "HELLO", "Sent by the keyer."), "held contact line can be updated to sent");
+        auto v = s.recent_contacts(10);
+        check(v.size() == 1 && v[0].status == "sent" && v[0].note == "Sent by the keyer.", "one line per message after the update");
+        check(!s.update_contact(9999, "sent", "", "", ""), "updating a missing line reports false");
+        ContactEntry q;
+        q.direction = "tx";
+        q.status = "queued";
+        s.add_contact(q);
+        ContactEntry h;
+        h.direction = "tx";
+        h.status = "held";
+        s.add_contact(h);
+        ContactEntry rx;
+        rx.direction = "rx";
+        rx.status = "held";
+        s.add_contact(rx);
+        check(s.mark_unsent_pending() == 2, "held and queued messages from an earlier run are marked not sent");
+        v = s.recent_contacts(10);
+        check(v.size() == 4 && v[1].status == "not_sent" && v[2].status == "not_sent" && v[3].status == "held",
+              "received entries are not changed");
+        s.set_meta("k", "v1");
+        s.set_meta("k", "v2");
+        check(s.get_meta("k") == "v2" && s.get_meta("missing").empty(), "meta values can be saved and replaced");
+        RelayItem ri;
+        ri.text = "CQ DE W1AW K";
+        ri.burst_id = 3;
+        int64_t rid = s.add_relay(ri);
+        check(s.relay_items("stored", 10).size() == 1, "relay item stored");
+        s.set_relay_status(rid, "forwarded", "done");
+        check(s.relay_items("stored", 10).empty() && s.recent_relay(10).size() == 1 &&
+                  s.recent_relay(10)[0].status == "forwarded", "relay item status updated");
+    }
     fs::remove_all(dir);
     std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "All storage tests passed", g_failures,
                 g_failures == 1 ? "" : "s");
