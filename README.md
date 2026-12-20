@@ -117,6 +117,24 @@ tests/            automated accuracy tests
 
 See `docs/DESIGN.md` for a short description of how the decoder works.
 
+## Dependencies
+
+Phase 1 has no bundled third-party libraries. The FFT, WAV reader, and Morse tables are part of DoomsdayCW and are covered by the project license.
+
+| Dependency | Used for | License |
+| --- | --- | --- |
+| C++20 compiler, such as g++ | Building | Build tool only; not included in the program |
+| CMake 3.16 or newer | Building | Build tool only; not included in the program |
+| GNU C Library (glibc) | Running | GNU Lesser General Public License, version 2.1 or later, with some files under other licenses |
+| libstdc++ | Running | GNU General Public License, version 3 or later, with the GCC Runtime Library Exception |
+| libgcc | Running | GNU General Public License, version 3 or later, with the GCC Runtime Library Exception |
+
+On Debian or Raspberry Pi OS, install the build tools with:
+
+```sh
+sudo apt install build-essential cmake
+```
+
 ## License
 
 DoomsdayCW is free software. It is licensed under the GNU General Public License, version 3. See the [LICENSE](LICENSE) file for the full text.
