@@ -123,9 +123,9 @@ transmits, keys a radio, or relays.
   of it. If no model file is found, the program still runs, shows raw CW, and
   reports the model as unavailable.
 - **Web UI.** Served by the program itself on port 8073, on the computer and
-  from a phone or tablet on the local network. It shows a live waterfall, the
-  live raw decode, and completed transmissions with raw decoded CW beside the
-  model output.
+  from a phone or tablet on the local network. It shows a live waterfall of
+  the received audio, the live raw decode, and completed transmissions with
+  raw decoded CW beside the model output.
 
 ### Build Phase 2
 
@@ -159,6 +159,8 @@ Phase 2 adds these programs:
 ./build/dcw-gen -o sample.wav -t "CQ CQ DE W1AW K" -w 20 --tone 650 --snr 15
 ./build/dcw-station --wav sample.wav          # play the file back in real time
 ./build/dcw-station --demo                   # synthetic CW, repeating
+./build/dcw-station --sim-band --rig-model dummy --tx-lockout
+                                             # simulated 20 m CW band and dummy radio
 ./build/dcw-station --alsa default           # capture from an ALSA device
 ```
 
@@ -169,6 +171,7 @@ Useful options (`./build/dcw-station --help` lists all):
 
 | Option | Meaning |
 | --- | --- |
+| `--sim-band` | simulated 20 m CW band whose tones follow the radio dial (for testing without a radio) |
 | `--loop` | repeat the WAV file |
 | `--fast` | play the WAV file as fast as possible instead of in real time |
 | `--port N` | web UI port (default 8073) |
@@ -355,7 +358,22 @@ CW pitch, IF shift, AGC, noise blanker, noise reduction and auto notch when
 the radio supports them. If the radio is lost, the page says so and does not
 pretend a setting was changed. When the radio is connected and in CW, the
 audio waterfall scale is labelled with radio frequencies from the dial
-frequency. There is no band-scanning waterfall.
+frequency. Click or tap a signal on that picture to tune the radio so the
+signal sits on the listening tone. The live picture still shows only the
+slice the radio is hearing now, about 0 to 3000 Hz of received audio. That
+is roughly 3 kHz of radio spectrum around the dial, not the whole band.
+
+The USB cable on the FTdx10 carries CAT control and receive audio. It does
+not carry the radio's own wide spectrum-scope picture; that picture leaves
+the radio on the ACC socket, which this program does not use. To see a
+wider range, use **Look around nearby** or **Look around this band's CW
+part**. The program then moves the receive frequency across the chosen
+range, listens briefly at each step, and draws where signals were heard.
+That wider picture is a look-around, not a live waterfall of the whole
+band. Looking around pauses copying until it finishes, then puts the radio
+back. Click a mark to tune there. Looking around and clicking never
+transmit. A station that is silent during the brief listen at its frequency
+can be missed, and a later look-around may show it.
 
 ### Radio list and auto-detect
 
@@ -392,6 +410,9 @@ radio.
 ### Phase 3 limitations
 
 - Not tested on a real radio, serial adapter or the Dell desktop.
+- The live waterfall is the received audio only. A wider look-around was
+  tested with Hamlib's dummy rig and `--sim-band`, not with an FTdx10.
+  Click-to-tune and CAT frequency changes were tested on the dummy rig.
 - Pseudo-terminals do not support modem control lines, so DTR/RTS keying was
   tested with recorded line changes and simulated modem lines.
 - Sending from the web page was tested with simulated modem control lines on
@@ -427,6 +448,9 @@ radio.
 - The radio controls are folded away under **Radio** below the live decode,
   and the glossary is folded away at the bottom.
 - The frequency can be typed in MHz (`14.060`) or Hz (`14060000`).
+- The top of the page shows the radio frequency, step buttons, band buttons
+  for the usual CW spots, and a wider look-around picture. Labels are in
+  plain words for someone who has not used CW.
 - The contact log keeps one line per sent message. A message that was held or
   queued is updated with its result (sent, stopped, not sent) instead of
   getting a second line. Statuses are shown in plain words.
@@ -504,6 +528,8 @@ src/fft.*         bundled radix-2 FFT
 src/generator.*   synthetic CW generator (noise, QSB, QRM, multiple signals)
 src/decoder.*     multi-channel FFT + adaptive WPM decoder
 src/stream.*      Phase 2 streaming decoder and waterfall
+src/rftune.*      click-to-tune mapping and look-around plan
+src/bandsim.*     simulated band audio for testing without a radio
 src/store.*       Phase 2 SQLite burst log
 src/llm.*         Phase 2 in-process llama.cpp worker
 src/http_server.* Phase 2 embedded HTTP server with Server-Sent Events

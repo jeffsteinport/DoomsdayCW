@@ -17,7 +17,9 @@ add_library(dcw_core STATIC
   src/fft.cpp
   src/generator.cpp
   src/decoder.cpp
-  src/stream.cpp)
+  src/stream.cpp
+  src/rftune.cpp
+  src/bandsim.cpp)
 target_include_directories(dcw_core PUBLIC src)
 target_compile_options(dcw_core PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -186,6 +188,10 @@ if(BUILD_TESTING)
   target_link_libraries(dcw-rig-tests PRIVATE dcw_tx dcw_core Threads::Threads)
   add_test(NAME rig_cat_keyer_send COMMAND dcw-rig-tests)
   set_tests_properties(rig_cat_keyer_send PROPERTIES TIMEOUT 300)
+
+  add_executable(dcw-tune-tests tests/test_tune.cpp)
+  target_link_libraries(dcw-tune-tests PRIVATE dcw_core)
+  add_test(NAME tune_mapping COMMAND dcw-tune-tests)
 endif()
 
 install(TARGETS dcw-gen dcw-decode RUNTIME DESTINATION bin)

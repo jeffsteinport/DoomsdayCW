@@ -14,8 +14,15 @@
   .pill b { color:var(--fg); font-weight:600; }
   .warn { color:#f2cc60; }
   main { padding:10px 14px; display:grid; gap:12px; }
-  canvas { width:100%; height:220px; background:#000; border:1px solid var(--line); border-radius:6px; display:block; }
+  canvas { width:100%; height:220px; background:#000; border:1px solid var(--line); border-radius:6px; display:block; cursor:crosshair; touch-action:manipulation; }
+  canvas.survey { height:120px; }
   .scale { display:flex; justify-content:space-between; color:var(--muted); font-size:12px; padding:2px 2px 0; }
+  .tune { display:grid; gap:8px; }
+  .tune .freqnow { font-size:22px; font-weight:650; }
+  .tune .hint { color:var(--muted); font-size:13px; }
+  .bands { display:flex; flex-wrap:wrap; gap:6px; }
+  .bands button, .tune button { min-height:40px; }
+  .wfcap { color:var(--muted); font-size:13px; margin:0 0 4px; }
   section { background:var(--panel); border:1px solid var(--line); border-radius:6px; }
   section h2 { font-size:14px; margin:0; padding:8px 12px; border-bottom:1px solid var(--line); color:var(--muted); font-weight:600; }
   .live { padding:8px 12px; font-family: ui-monospace, Menlo, Consolas, monospace; min-height:2.2em; }
@@ -34,7 +41,9 @@
   td.meta { color:var(--muted); font-size:13px; white-space:nowrap; }
   .muted { color:var(--muted); font-style:italic; }
   @media (max-width: 700px) {
-    canvas { height:150px; }
+    canvas { height:170px; }
+    canvas.survey { height:110px; }
+    .tune .freqnow { font-size:20px; }
     table, thead, tbody, tr, td, th { display:block; }
     thead { display:none; }
     tr { border-bottom:2px solid var(--line); padding:4px 0; }
@@ -85,7 +94,31 @@
 </header>
 <div class="setup" id="setup" style="display:none"><b>Before you start</b><ul id="setuplist"></ul></div>
 <main>
+  <section class="sendbox tune">
+    <h2 style="margin:-10px -12px 0">Listen and choose a frequency</h2>
+    <div class="freqnow" id="freqnow">Radio frequency: not connected</div>
+    <div class="hint" id="tunehint">Connect a radio to see its frequency. You can still watch the sound being received below.</div>
+    <div class="row2">
+      <button id="stepdnk" type="button">Down 1 kHz</button>
+      <button id="stepdn" type="button">Down 100 Hz</button>
+      <button id="stepup" type="button">Up 100 Hz</button>
+      <button id="stepupk" type="button">Up 1 kHz</button>
+      <label>Go to <input id="gotofreq" type="text" placeholder="e.g. 14.060" style="width:9em; max-width:100%"></label>
+      <button id="gotobtn" type="button">Tune radio</button>
+    </div>
+    <div class="bands" id="bands"></div>
+    <div class="row2">
+      <button id="looknear" type="button">Look around nearby</button>
+      <button id="lookband" type="button">Look around this band's CW part</button>
+      <button id="lookstop" type="button" style="display:none">Stop looking around</button>
+    </div>
+    <div class="hint" id="surveystatus">The live picture below only shows the small slice the radio is listening to now, about 3 kHz wide. Looking around briefly moves the radio across a wider range and draws where signals were heard. It does not transmit.</div>
+    <canvas id="survey" class="survey"></canvas>
+    <div class="scale" id="surveyscale"></div>
+    <div class="hint" id="clickread">Click or tap a signal to listen to it.</div>
+  </section>
   <div>
+    <p class="wfcap" id="wfcap">Live listening picture: the sound the radio is receiving now. Left is lower pitch, right is higher pitch.</p>
     <canvas id="wf"></canvas>
     <div class="scale" id="scale"></div>
   </div>
@@ -470,19 +503,35 @@
   // ---------------- Phase 3 UI ----------------
   let rigFreq = null, rigMode = '';
   function fmtHz(hz) { return (hz / 1e6).toFixed(4) + ' MHz (' + Math.round(hz) + ' Hz)'; }
+  let rigPitch = 700;
+  function audioToRf(audioHz) {
+    if (!rigFreq) return null;
+    if (rigMode === 'CWR') return rigFreq - (audioHz - rigPitch);
+    if (rigMode.indexOf('CW') === 0) return rigFreq + (audioHz - rigPitch);
+    if (rigMode === 'LSB') return rigFreq - audioHz;
+    return rigFreq + audioHz;
+  }
   function updateScale() {
     const sc = document.getElementById('scale');
     sc.innerHTML = '';
     for (let f = 0; f <= maxHz; f += 500) {
       const s = document.createElement('span');
-      if (rigFreq && rigMode.indexOf('CW') === 0) {
-        const rf = rigMode === 'CWR' ? rigFreq - f : rigFreq + f;
+      const rf = audioToRf(f);
+      if (rf) {
         s.textContent = (rf / 1e6).toFixed(4) + ' MHz';
-        s.title = f + ' Hz audio';
+        s.title = f + ' Hz sound';
       } else {
         s.textContent = f + ' Hz';
       }
       sc.appendChild(s);
+    }
+    const cap = document.getElementById('wfcap');
+    if (rigFreq && rigMode.indexOf('CW') === 0) {
+      cap.textContent = 'Live listening picture: only the slice the radio hears now, about 3 kHz wide. A station on the dial appears near the listening tone (' + Math.round(rigPitch) + ' Hz). Click a stripe to tune the radio to that station.';
+    } else if (rigFreq) {
+      cap.textContent = 'Live listening picture: only the slice the radio hears now, about 3 kHz wide. Click a stripe to tune the radio to that signal.';
+    } else {
+      cap.textContent = 'Live listening picture: the sound being received now, from 0 to 3000 Hz. Connect a radio to label this with radio frequencies and to click a signal to tune.';
     }
   }
   function showRig(r) {
@@ -499,6 +548,16 @@
     document.getElementById('rigmode').textContent = r.connected && r.mode ? r.mode + (r.passband_hz ? ' (' + r.passband_hz + ' Hz)' : '') : '—';
     rigFreq = r.connected && r.freq_hz ? r.freq_hz : null;
     rigMode = r.connected ? (r.mode || '') : '';
+    rigPitch = (r.pitch_hz && r.pitch_hz >= 300 && r.pitch_hz <= 1200) ? r.pitch_hz : 700;
+    const fn = document.getElementById('freqnow');
+    const th = document.getElementById('tunehint');
+    if (r.connected && r.freq_hz) {
+      fn.textContent = 'Radio frequency: ' + (r.freq_hz / 1e6).toFixed(4) + ' MHz' + (r.mode ? '  ' + r.mode : '');
+      th.textContent = 'Use the buttons or type a frequency. Click a signal on either picture to listen to it. Changing frequency only tunes the radio; it does not transmit.';
+    } else {
+      fn.textContent = 'Radio frequency: not connected';
+      th.textContent = 'Connect a radio below to choose a frequency from this page or from a phone on the same network.';
+    }
     updateScale();
     const c = document.getElementById('rigcontrols');
     const names = {AF:'Volume (AF)', RF:'RF gain', CWPITCH:'CW pitch (Hz)', IF:'IF shift (Hz)', AGC:'AGC', NB:'Noise blanker', NR:'Noise reduction', ANF:'Auto notch'};
@@ -512,6 +571,134 @@
   function pollRig() { fetch('api/rig').then(r => r.json()).then(showRig).catch(() => {}); }
   setInterval(pollRig, 2000);
   pollRig();
+
+  function tuneMsg(text) { document.getElementById('clickread').textContent = text; }
+  function listenFreq(hz) {
+    fetch('api/rig/listen?freq=' + encodeURIComponent(Math.round(hz))).then(r => r.json()).then(j => {
+      tuneMsg(j.ok ? 'Listening on ' + (j.freq_hz / 1e6).toFixed(4) + ' MHz.' : (j.error || 'The radio was not tuned.'));
+      pollRig();
+    }).catch(() => tuneMsg('Could not reach the radio control.'));
+  }
+  function listenAudio(audioHz) {
+    if (!rigFreq) { tuneMsg('Connect a radio first, then click a signal to tune to it.'); return; }
+    fetch('api/rig/listen?audio_hz=' + encodeURIComponent(audioHz.toFixed(1))).then(r => r.json()).then(j => {
+      const rf = audioToRf(audioHz);
+      tuneMsg(j.ok ? 'Tuned to the signal at ' + (rf / 1e6).toFixed(4) + ' MHz.' : (j.error || 'The radio was not tuned.'));
+      pollRig();
+    }).catch(() => tuneMsg('Could not reach the radio control.'));
+  }
+  function canvasAudioHz(el, ev) {
+    const rect = el.getBoundingClientRect();
+    const x = Math.min(rect.width, Math.max(0, ev.clientX - rect.left));
+    return (x / Math.max(1, rect.width)) * maxHz;
+  }
+  canvas.addEventListener('pointerup', ev => {
+    const hz = canvasAudioHz(canvas, ev);
+    const rf = audioToRf(hz);
+    tuneMsg(rf ? ('Clicked ' + (rf / 1e6).toFixed(4) + ' MHz (' + Math.round(hz) + ' Hz sound).') : ('Clicked ' + Math.round(hz) + ' Hz sound.'));
+    listenAudio(hz);
+  });
+  canvas.addEventListener('pointermove', ev => {
+    const hz = canvasAudioHz(canvas, ev);
+    const rf = audioToRf(hz);
+    canvas.title = rf ? ((rf / 1e6).toFixed(4) + ' MHz') : (Math.round(hz) + ' Hz');
+  });
+
+  function stepBy(delta) {
+    if (!rigFreq) { tuneMsg('Connect a radio first.'); return; }
+    listenFreq(rigFreq + delta);
+  }
+  document.getElementById('stepdnk').addEventListener('click', () => stepBy(-1000));
+  document.getElementById('stepdn').addEventListener('click', () => stepBy(-100));
+  document.getElementById('stepup').addEventListener('click', () => stepBy(100));
+  document.getElementById('stepupk').addEventListener('click', () => stepBy(1000));
+  document.getElementById('gotobtn').addEventListener('click', () => {
+    const f = parseFreq(document.getElementById('gotofreq').value);
+    if (f === null || f === '') { tuneMsg('Please enter a frequency such as 14.060 (MHz) or 14060000 (Hz).'); return; }
+    listenFreq(f);
+  });
+
+  let bandSpots = [];
+  fetch('api/bands').then(r => r.json()).then(list => {
+    bandSpots = list;
+    document.getElementById('bands').innerHTML = list.map(b =>
+      '<button type="button" data-hz="' + b.cw_hz + '">' + esc(b.name) + ' CW<span class="en">' + (b.cw_hz / 1e6).toFixed(3) + ' MHz</span></button>'
+    ).join('');
+  }).catch(() => {});
+  document.getElementById('bands').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (b && b.dataset.hz) listenFreq(Number(b.dataset.hz));
+  });
+
+  const surveyCanvas = document.getElementById('survey');
+  const surveyCtx = surveyCanvas.getContext('2d');
+  let surveyPoints = [];
+  function drawSurvey() {
+    const w = Math.max(1, Math.floor(surveyCanvas.clientWidth * (window.devicePixelRatio || 1)));
+    const h = Math.max(1, Math.floor(surveyCanvas.clientHeight * (window.devicePixelRatio || 1)));
+    if (surveyCanvas.width !== w || surveyCanvas.height !== h) { surveyCanvas.width = w; surveyCanvas.height = h; }
+    surveyCtx.fillStyle = '#000';
+    surveyCtx.fillRect(0, 0, w, h);
+    const sc = document.getElementById('surveyscale');
+    if (!surveyPoints.length) {
+      sc.innerHTML = '<span>wider look-around picture (not live)</span>';
+      return;
+    }
+    const lo = surveyPoints[0].freq_hz, hi = surveyPoints[surveyPoints.length - 1].freq_hz;
+    let minL = Infinity, maxL = -Infinity;
+    surveyPoints.forEach(p => { minL = Math.min(minL, p.level_db); maxL = Math.max(maxL, p.level_db); });
+    const span = Math.max(8, maxL - minL);
+    surveyPoints.forEach((p, i) => {
+      const x0 = Math.floor(i * w / surveyPoints.length);
+      const x1 = Math.floor((i + 1) * w / surveyPoints.length);
+      const t = Math.max(0, Math.min(1, (p.level_db - minL) / span));
+      const c = colour(Math.round(t * 255));
+      surveyCtx.fillStyle = 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
+      const bh = Math.max(2, Math.floor(t * (h - 4)));
+      surveyCtx.fillRect(x0, h - bh, Math.max(1, x1 - x0 - 1), bh);
+    });
+    if (rigFreq && hi > lo) {
+      const x = Math.floor((rigFreq - lo) / (hi - lo) * w);
+      surveyCtx.fillStyle = '#58a6ff';
+      surveyCtx.fillRect(Math.max(0, x - 1), 0, 2, h);
+    }
+    sc.innerHTML = '<span>' + (lo / 1e6).toFixed(4) + ' MHz</span><span>click a mark to listen there</span><span>' + (hi / 1e6).toFixed(4) + ' MHz</span>';
+  }
+  function pollSurvey() {
+    fetch('api/survey').then(r => r.json()).then(s => {
+      document.getElementById('surveystatus').textContent = s.status || '';
+      document.getElementById('lookstop').style.display = s.running ? '' : 'none';
+      if (s.points && s.points.length) surveyPoints = s.points;
+      drawSurvey();
+    }).catch(() => {});
+  }
+  setInterval(pollSurvey, 700);
+  pollSurvey();
+  function startLook(from, to, step) {
+    let q = 'api/survey/start';
+    if (from && to) q += '?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&step=' + encodeURIComponent(step || 500);
+    fetch(q).then(r => r.json()).then(j => {
+      if (!j.ok) document.getElementById('surveystatus').textContent = j.error;
+      pollSurvey();
+    }).catch(() => {});
+  }
+  document.getElementById('looknear').addEventListener('click', () => startLook());
+  document.getElementById('lookband').addEventListener('click', () => {
+    if (!rigFreq) { startLook(); return; }
+    const spot = bandSpots.find(b => rigFreq >= b.look_from_hz && rigFreq <= b.look_to_hz) ||
+                 bandSpots.find(b => Math.abs(rigFreq - b.cw_hz) < 200000);
+    if (!spot) { document.getElementById('surveystatus').textContent = 'This frequency is not in the usual CW part of a band. Use Look around nearby, or pick a band button first.'; return; }
+    startLook(spot.look_from_hz, spot.look_to_hz, 1000);
+  });
+  document.getElementById('lookstop').addEventListener('click', () => { fetch('api/survey/stop').then(pollSurvey); });
+  surveyCanvas.addEventListener('pointerup', ev => {
+    if (!surveyPoints.length) { tuneMsg('Look around first, then click a mark on the wider picture.'); return; }
+    const rect = surveyCanvas.getBoundingClientRect();
+    const x = Math.min(rect.width, Math.max(0, ev.clientX - rect.left));
+    const i = Math.min(surveyPoints.length - 1, Math.floor(x / Math.max(1, rect.width) * surveyPoints.length));
+    listenFreq(surveyPoints[i].freq_hz);
+  });
+  window.addEventListener('resize', drawSurvey);
   function loadModels() {
     const q = document.getElementById('modelsearch').value;
     fetch('api/rig/models?q=' + encodeURIComponent(q)).then(r => r.json()).then(list => {

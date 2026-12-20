@@ -25,10 +25,12 @@
 // is given. With it, a message prepared on the web page can be sent through
 // the DTR/RTS keyer, held while another station is sending, and identified
 // automatically with the configured call sign.
+#include "bandsim.hpp"
 #include "cat.hpp"
 #include "config.hpp"
 #include "detect.hpp"
 #include "keyer.hpp"
+#include "rftune.hpp"
 #include "tz.hpp"
 #include "generator.hpp"
 #include "replies.hpp"
@@ -62,6 +64,7 @@
 #include <cstring>
 #include <deque>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <condition_variable>
 #include <optional>
@@ -80,6 +83,7 @@ struct Options {
     std::string wav;
     std::string alsa;
     bool demo = false;
+    bool sim_band = false;
     bool loop = false;
     bool fast = false;
     bool realtime_fast_limit = false;
@@ -116,6 +120,7 @@ Sources (pick one):
   --wav FILE        play a WAV file back in real time and decode it live
   --alsa [DEVICE]   capture from an ALSA device (default "default")
   --demo            generate synthetic CW continuously (no radio, no file)
+  --sim-band        simulated 20 m CW band; tones follow the radio dial
 
 Options:
   --loop            repeat the WAV file
@@ -299,6 +304,46 @@ private:
     size_t idx_ = 0;
 };
 
+// Shared receive picture of the radio, used by the simulated band and by
+// click-to-tune. Updated whenever CAT reads or sets the dial.
+struct RadioHear {
+    std::mutex mu;
+    double dial_hz = 14060000;
+    double pitch_hz = kDefaultCwPitchHz;
+    std::string mode = "CW";
+    void set(double dial, const std::string& md, double pitch) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (dial > 0) dial_hz = dial;
+        if (!md.empty()) mode = md;
+        if (pitch >= 300.0 && pitch <= 1200.0) pitch_hz = pitch;
+    }
+    void copy(double& dial, std::string& md, double& pitch) {
+        std::lock_guard<std::mutex> lk(mu);
+        dial = dial_hz;
+        md = mode;
+        pitch = pitch_hz;
+    }
+};
+
+class BandSimSource : public Source {
+public:
+    explicit BandSimSource(RadioHear* hear) : hear_(hear) {}
+    int sample_rate() const override { return sim_.sample_rate(); }
+    long read(float* out, size_t n) override {
+        double dial = 0, pitch = 0;
+        std::string mode;
+        hear_->copy(dial, mode, pitch);
+        sim_.set_radio(dial, mode, pitch);
+        sim_.fill(out, n);
+        return long(n);
+    }
+    std::string name() const override { return "sim-band:20m-cw"; }
+    bool realtime() const override { return true; }
+private:
+    RadioHear* hear_;
+    BandSim sim_;
+};
+
 #ifdef DCW_WITH_ALSA
 class AlsaSource : public Source {
 public:
@@ -384,6 +429,7 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') o.alsa = argv[++i];
         }
         else if (a == "--demo") o.demo = true;
+        else if (a == "--sim-band") o.sim_band = true;
         else if (a == "--loop") o.loop = true;
         else if (a == "--fast") o.fast = true;
         else if (a == "--port") o.port = std::stoi(next());
@@ -411,19 +457,21 @@ int main(int argc, char** argv) {
         else if (a == "--max-freq") o.dec.max_freq_hz = std::stod(next());
         else { std::cerr << "unknown option " << a << "\n"; usage(); return 2; }
     }
-    int sources = int(!o.wav.empty()) + int(!o.alsa.empty()) + int(o.demo);
+    int sources = int(!o.wav.empty()) + int(!o.alsa.empty()) + int(o.demo) + int(o.sim_band);
     if (sources != 1) {
-        std::cerr << "choose one source: --wav FILE, --alsa [DEVICE] or --demo\n";
+        std::cerr << "choose one source: --wav FILE, --alsa [DEVICE], --demo or --sim-band\n";
         return 2;
     }
 
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
+    RadioHear hear;
     std::unique_ptr<Source> src;
     try {
         if (!o.wav.empty()) src = std::make_unique<WavSource>(o.wav, o.loop, o.fast);
         else if (o.demo) src = std::make_unique<DemoSource>();
+        else if (o.sim_band) src = std::make_unique<BandSimSource>(&hear);
         else {
 #ifdef DCW_WITH_ALSA
             src = std::make_unique<AlsaSource>(o.alsa);
@@ -471,7 +519,9 @@ int main(int argc, char** argv) {
         s += "\"db\":\"" + json_escape(store->path()) + "\",";
         s += "\"bursts\":" + std::to_string(store->count()) + ",";
         s += "\"wf_bins\":" + std::to_string(hub.wf_bins) + ",";
-        s += "\"wf_max_hz\":" + std::to_string(int(hub.wf_max_hz));
+        s += "\"wf_max_hz\":" + std::to_string(int(hub.wf_max_hz)) + ",";
+        s += "\"sim_band\":" + std::string(o.sim_band ? "true" : "false") + ",";
+        s += "\"listen_span_hz\":" + std::to_string(int(kListenAudioMaxHz));
         return s + "}";
     };
 
@@ -533,6 +583,7 @@ int main(int argc, char** argv) {
         int model = 0, baud = 0;
         std::string status = "Radio not connected";
         double freq_hz = 0;
+        double pitch_hz = kDefaultCwPitchHz;
         std::string mode;
         long passband = 0;
         bool have_freq = false, have_mode = false;
@@ -570,11 +621,22 @@ int main(int argc, char** argv) {
         }
         rs.connected = true;
         rs.status = "Connected to " + rs.rig.model_name();
+        // Simulated band tests start the dummy rig on 20 m CW. A real radio is
+        // left on whatever frequency and mode it already has.
+        if (o.sim_band && m == 1) {
+            rs.rig.set_freq(14060000);
+            rs.rig.set_mode("CW");
+            rs.rig.set_control("CWPITCH", kDefaultCwPitchHz);
+        }
         double hz = 0;
         if (rs.rig.get_freq(hz).ok) { rs.freq_hz = hz; rs.have_freq = true; }
         std::string md;
         long pb = 0;
         if (rs.rig.get_mode(md, pb).ok) { rs.mode = md; rs.passband = pb; rs.have_mode = true; }
+        double pitch = 0;
+        if (rs.rig.get_control("CWPITCH", pitch).ok && pitch >= 300.0 && pitch <= 1200.0) rs.pitch_hz = pitch;
+        else rs.pitch_hz = kDefaultCwPitchHz;
+        hear.set(rs.have_freq ? rs.freq_hz : hear.dial_hz, rs.have_mode ? rs.mode : hear.mode, rs.pitch_hz);
         return "";
     };
     auto rig_refresh = [&]() {
@@ -587,6 +649,7 @@ int main(int argc, char** argv) {
         long pb = 0;
         CatResult b = rs.rig.get_mode(md, pb);
         if (b.ok) { rs.mode = md; rs.passband = pb; rs.have_mode = true; }
+        if (a.ok || b.ok) hear.set(rs.have_freq ? rs.freq_hz : hear.dial_hz, rs.have_mode ? rs.mode : hear.mode, rs.pitch_hz);
         if (!a.ok && !b.ok && (a.error.find("IO error") != std::string::npos ||
                                a.error.find("Timeout") != std::string::npos ||
                                a.error.find("timed out") != std::string::npos)) {
@@ -612,6 +675,9 @@ int main(int argc, char** argv) {
         j += std::string("\"freq_hz\":") + b + ",";
         j += "\"mode\":\"" + json_escape(rs.connected && rs.have_mode ? rs.mode : "") + "\",";
         j += "\"passband_hz\":" + std::to_string(rs.connected ? rs.passband : 0) + ",";
+        std::snprintf(b, sizeof b, "%.0f", rs.pitch_hz);
+        j += std::string("\"pitch_hz\":") + b + ",";
+        j += "\"listen_span_hz\":" + std::to_string(int(kListenAudioMaxHz)) + ",";
         bool ptt = false;
         std::string ptt_s = "unknown";
         if (rs.connected && rs.rig.get_ptt(ptt).ok) ptt_s = ptt ? "on" : "off";
@@ -678,6 +744,74 @@ int main(int argc, char** argv) {
         return now - last_keyed_s.load() < 3.0;
     };
     std::atomic<double> last_heard_wpm{0};
+
+    // Recent receive audio for the look-around survey (about 0.4 s).
+    std::mutex listen_mu;
+    std::vector<float> listen_audio;
+    const size_t listen_keep = size_t(std::max(1, rate));
+
+    struct SurveyPoint {
+        double freq_hz = 0;
+        double level_db = -120;
+    };
+    struct SurveyState {
+        std::mutex mu;
+        std::atomic<bool> running{false};
+        std::atomic<bool> stop{false};
+        std::string status = "Look-around has not been run yet.";
+        std::string error;
+        double from_hz = 0, to_hz = 0, step_hz = 500;
+        double restore_hz = 0;
+        size_t done = 0;
+        std::vector<SurveyPoint> points;
+        std::thread th;
+    } survey;
+
+    auto survey_json = [&]() {
+        std::lock_guard<std::mutex> lk(survey.mu);
+        std::string j = "{";
+        j += "\"running\":" + std::string(survey.running.load() ? "true" : "false") + ",";
+        j += "\"status\":\"" + json_escape(survey.status) + "\",";
+        j += "\"error\":\"" + json_escape(survey.error) + "\",";
+        char b[160];
+        std::snprintf(b, sizeof b, "\"from_hz\":%.0f,\"to_hz\":%.0f,\"step_hz\":%.0f,\"done\":%zu,\"total\":%zu,",
+                      survey.from_hz, survey.to_hz, survey.step_hz, survey.done, survey.points.size());
+        j += b;
+        j += "\"points\":[";
+        for (size_t i = 0; i < survey.points.size(); ++i) {
+            std::snprintf(b, sizeof b, "%s{\"freq_hz\":%.0f,\"level_db\":%.1f}", i ? "," : "",
+                          survey.points[i].freq_hz, survey.points[i].level_db);
+            j += b;
+        }
+        return j + "]}";
+    };
+
+    auto measure_listen_db = [&](double pitch_hz) {
+        std::vector<float> x;
+        {
+            std::lock_guard<std::mutex> lk(listen_mu);
+            x = listen_audio;
+        }
+        if (x.size() < 64) return -120.0;
+        // Power in the CW listening slice. A look-around step can land a few
+        // hundred hertz off a station, so search a wider audio range than the
+        // pitch alone. CW is on and off, so the caller should listen long
+        // enough to catch a keyed element.
+        double best = 0;
+        double lo = std::max(300.0, pitch_hz - 400.0);
+        double hi = std::min(kListenAudioMaxHz, pitch_hz + 800.0);
+        for (double hz = lo; hz <= hi; hz += 50) {
+            double re = 0, im = 0;
+            for (size_t i = 0; i < x.size(); ++i) {
+                double a = 2 * M_PI * hz * double(i) / rate;
+                re += x[i] * std::cos(a);
+                im += x[i] * std::sin(a);
+            }
+            best = std::max(best, re * re + im * im);
+        }
+        double p = best / double(x.size() * x.size());
+        return 10.0 * std::log10(p + 1e-18);
+    };
 
     auto contact_json = [&](const ContactEntry& e) {
         std::string j = "{";
@@ -1020,6 +1154,171 @@ int main(int argc, char** argv) {
         rig_refresh();
         std::string j = "{\"ok\":" + std::string(errors.empty() ? "true" : "false") + ",\"error\":\"" + json_escape(errors) + "\"}";
         return HttpResponse::json(j);
+    });
+    // Click a signal on the listen waterfall: retune so that tone becomes the
+    // listening pitch. Receive only; never touches PTT.
+    http.route("/api/rig/listen", [&](const HttpRequest& req) {
+        std::lock_guard<std::mutex> lk(rs.mu);
+        if (!rs.connected) {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"Radio not connected. Nothing was changed.\"}", 409);
+        }
+        rig_refresh();
+        double dial = 0;
+        if (!param(req, "freq").empty()) {
+            dial = parse_freq_hz(param(req, "freq"));
+        } else if (!param(req, "audio_hz").empty()) {
+            if (!rs.have_freq) {
+                return HttpResponse::json("{\"ok\":false,\"error\":\"The radio frequency is not known yet. Nothing was changed.\"}", 409);
+            }
+            double audio = std::atof(param(req, "audio_hz").c_str());
+            if (!(audio >= 0) || audio > kListenAudioMaxHz + 50) {
+                return HttpResponse::json("{\"ok\":false,\"error\":\"Click a signal on the listening picture. Nothing was changed.\"}", 400);
+            }
+            std::string mode = rs.have_mode ? rs.mode : "CW";
+            dial = click_to_dial_hz(rs.freq_hz, mode, rs.pitch_hz, audio);
+        } else {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"Choose a frequency to listen to. Nothing was changed.\"}", 400);
+        }
+        if (!(dial > 0)) {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"That frequency is not usable. Nothing was changed.\"}", 400);
+        }
+        CatResult r = rs.rig.set_freq(dial);
+        rig_refresh();
+        char b[192];
+        std::snprintf(b, sizeof b, "{\"ok\":%s,\"error\":\"%s\",\"freq_hz\":%.0f}",
+                      r.ok ? "true" : "false", json_escape(r.ok ? "" : r.error).c_str(),
+                      rs.have_freq ? rs.freq_hz : dial);
+        return HttpResponse::json(b, r.ok ? 200 : 500);
+    });
+    http.route("/api/bands", [&](const HttpRequest&) {
+        std::string j = "[";
+        const auto& spots = cw_band_spots();
+        for (size_t i = 0; i < spots.size(); ++i) {
+            char b[192];
+            std::snprintf(b, sizeof b,
+                          "%s{\"name\":\"%s\",\"cw_hz\":%.0f,\"look_from_hz\":%.0f,\"look_to_hz\":%.0f}",
+                          i ? "," : "", spots[i].name, spots[i].cw_hz, spots[i].look_from_hz, spots[i].look_to_hz);
+            j += b;
+        }
+        return HttpResponse::json(j + "]");
+    });
+    http.route("/api/survey", [&](const HttpRequest&) { return HttpResponse::json(survey_json()); });
+    http.route("/api/survey/stop", [&](const HttpRequest&) {
+        survey.stop = true;
+        return HttpResponse::json("{\"ok\":true}");
+    });
+    http.route("/api/survey/start", [&](const HttpRequest& req) {
+        if (survey.running.load()) {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"A look-around is already running.\"}", 409);
+        }
+        {
+            std::lock_guard<std::mutex> lk(rs.mu);
+            if (!rs.connected) {
+                return HttpResponse::json("{\"ok\":false,\"error\":\"Connect a radio first. Looking around moves the radio across the chosen frequencies.\"}", 409);
+            }
+        }
+        double from = parse_freq_hz(param(req, "from"));
+        double to = parse_freq_hz(param(req, "to"));
+        double step = param(req, "step").empty() ? 500 : std::atof(param(req, "step").c_str());
+        if (from <= 0 || to <= 0) {
+            std::lock_guard<std::mutex> lk(rs.mu);
+            rig_refresh();
+            double dial = rs.have_freq ? rs.freq_hz : 14060000;
+            from = dial - 10000;
+            to = dial + 10000;
+        }
+        SurveyPlan plan = make_survey_plan(from, to, step);
+        if (!plan.error.empty()) {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"" + json_escape(plan.error) + "\"}", 400);
+        }
+        if (survey.th.joinable()) survey.th.join();
+        {
+            std::lock_guard<std::mutex> lk(survey.mu);
+            survey.stop = false;
+            survey.running = true;
+            survey.error.clear();
+            survey.status = "Looking around the chosen frequencies. The radio is moving, so copying pauses until this finishes.";
+            survey.from_hz = plan.from_hz;
+            survey.to_hz = plan.to_hz;
+            survey.step_hz = plan.step_hz;
+            survey.done = 0;
+            survey.points.assign(plan.freqs.size(), SurveyPoint{});
+            for (size_t i = 0; i < plan.freqs.size(); ++i) survey.points[i].freq_hz = plan.freqs[i];
+        }
+        survey.th = std::thread([&, plan]() {
+            double restore = 0;
+            std::string restore_mode;
+            {
+                std::lock_guard<std::mutex> lk(rs.mu);
+                rig_refresh();
+                restore = rs.have_freq ? rs.freq_hz : 0;
+                restore_mode = rs.mode;
+            }
+            {
+                std::lock_guard<std::mutex> lk(survey.mu);
+                survey.restore_hz = restore;
+            }
+            for (size_t i = 0; i < plan.freqs.size() && !g_stop && !survey.stop.load(); ++i) {
+                {
+                    std::lock_guard<std::mutex> lk(tx.mu);
+                    if (tx.active || tx.held) {
+                        std::lock_guard<std::mutex> sl(survey.mu);
+                        survey.error = "Look-around stopped because a message is being sent or held.";
+                        break;
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lk(rs.mu);
+                    if (!rs.connected) {
+                        std::lock_guard<std::mutex> sl(survey.mu);
+                        survey.error = "Look-around stopped because the radio was lost.";
+                        break;
+                    }
+                    CatResult r = rs.rig.set_freq(plan.freqs[i]);
+                    if (!r.ok) {
+                        std::lock_guard<std::mutex> sl(survey.mu);
+                        survey.error = "Look-around stopped: " + r.error;
+                        break;
+                    }
+                    rig_refresh();
+                }
+                // Let the radio and the audio settle, then measure.
+                std::this_thread::sleep_for(std::chrono::milliseconds(180));
+                {
+                    std::lock_guard<std::mutex> lk(listen_mu);
+                    listen_audio.clear();
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(280));
+                double pitch = kDefaultCwPitchHz;
+                {
+                    std::lock_guard<std::mutex> lk(rs.mu);
+                    pitch = rs.pitch_hz;
+                }
+                double level = measure_listen_db(pitch);
+                std::this_thread::sleep_for(std::chrono::milliseconds(280));
+                level = std::max(level, measure_listen_db(pitch));
+                std::lock_guard<std::mutex> sl(survey.mu);
+                survey.points[i].level_db = level;
+                survey.done = i + 1;
+                char b[128];
+                std::snprintf(b, sizeof b, "Looking around: %zu of %zu frequencies.", survey.done, plan.freqs.size());
+                survey.status = b;
+            }
+            if (restore > 0) {
+                std::lock_guard<std::mutex> lk(rs.mu);
+                if (rs.connected) {
+                    rs.rig.set_freq(restore);
+                    if (!restore_mode.empty()) rs.rig.set_mode(restore_mode);
+                    rig_refresh();
+                }
+            }
+            std::lock_guard<std::mutex> sl(survey.mu);
+            survey.running = false;
+            if (survey.stop.load()) survey.status = "Look-around stopped. The radio was put back where it was.";
+            else if (!survey.error.empty()) survey.status = survey.error;
+            else survey.status = "Look-around finished. Brighter marks are stronger signals. Click a mark to listen there. The radio was put back where it was.";
+        });
+        return HttpResponse::json("{\"ok\":true}");
     });
     // PTT on is transmitting: refused unless sending is enabled. PTT off always allowed.
     http.route("/api/rig/ptt", [&](const HttpRequest& req) {
@@ -1447,6 +1746,7 @@ int main(int argc, char** argv) {
                         if (tx.active || tx.held) continue;  // do not hop while sending or waiting to send
                     }
                     std::lock_guard<std::mutex> lk(rs.mu);
+                    if (survey.running.load()) continue;  // look-around is using the radio
                     if (!rs.connected) { next_hop = std::chrono::steady_clock::now() + std::chrono::seconds(5); continue; }
                     double f = hops[idx % hops.size()];
                     CatResult r = rs.rig.set_freq(f);
@@ -1745,6 +2045,12 @@ int main(int argc, char** argv) {
         if (n <= 0) break;
         delivered += n;
         {
+            std::lock_guard<std::mutex> lk(listen_mu);
+            listen_audio.insert(listen_audio.end(), buf.begin(), buf.begin() + n);
+            if (listen_audio.size() > listen_keep)
+                listen_audio.erase(listen_audio.begin(), listen_audio.begin() + long(listen_audio.size() - listen_keep));
+        }
+        {
             std::lock_guard<std::mutex> lk(audio_mu);
             ring.insert(ring.end(), buf.begin(), buf.begin() + n);
             while (ring.size() > ring_max) {
@@ -1819,6 +2125,8 @@ int main(int argc, char** argv) {
         tx.cv.notify_all();
     }
     if (tx.th.joinable()) tx.th.join();
+    survey.stop = true;
+    if (survey.th.joinable()) survey.th.join();
     if (hop_th.joinable()) hop_th.join();
     if (tx.key) tx.key->close();
 
