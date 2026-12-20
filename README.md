@@ -119,21 +119,13 @@ See `docs/DESIGN.md` for a short description of how the decoder works.
 
 ## Dependencies
 
-Phase 1 has no bundled third-party libraries. The FFT, WAV reader, and Morse tables are part of DoomsdayCW and are covered by the project license.
+These are the libraries whose code the built programs use. The FFT, WAV reader, and Morse tables are part of DoomsdayCW.
 
 | Dependency | Used for | License |
 | --- | --- | --- |
-| C++20 compiler, such as g++ | Building | Build tool only; not included in the program |
-| CMake 3.16 or newer | Building | Build tool only; not included in the program |
-| GNU C Library (glibc) | Running | GNU Lesser General Public License, version 2.1 or later, with some files under other licenses |
-| libstdc++ | Running | GNU General Public License, version 3 or later, with the GCC Runtime Library Exception |
-| libgcc | Running | GNU General Public License, version 3 or later, with the GCC Runtime Library Exception |
-
-On Debian or Raspberry Pi OS, install the build tools with:
-
-```sh
-sudo apt install build-essential cmake
-```
+| [GNU C Library](https://www.gnu.org/software/libc/) | C library and math library | [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html), with some files under other licenses |
+| [libstdc++](https://gcc.gnu.org/onlinedocs/libstdc++/) | C++ standard library | [GPL 3 or later](https://www.gnu.org/licenses/gpl-3.0.html) with the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html) |
+| [libgcc](https://gcc.gnu.org/) | GCC runtime support | [GPL 3 or later](https://www.gnu.org/licenses/gpl-3.0.html) with the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html) |
 
 ## License
 
