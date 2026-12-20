@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DoomsdayCW</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --muted:#8b949e; --acc:#58a6ff; --raw:#7ee787; --llm:#ffa657; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0 8px 0 0; }
+  .pill { font-size:13px; color:var(--muted); border:1px solid var(--line); border-radius:12px; padding:2px 10px; }
+  .pill b { color:var(--fg); font-weight:600; }
+  .warn { color:#f2cc60; }
+  main { padding:10px 14px; display:grid; gap:12px; }
+  canvas { width:100%; height:220px; background:#000; border:1px solid var(--line); border-radius:6px; display:block; }
+  .scale { display:flex; justify-content:space-between; color:var(--muted); font-size:12px; padding:2px 2px 0; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+  section h2 { font-size:14px; margin:0; padding:8px 12px; border-bottom:1px solid var(--line); color:var(--muted); font-weight:600; }
+  .live { padding:8px 12px; font-family: ui-monospace, Menlo, Consolas, monospace; min-height:2.2em; }
+  .live .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .tag { color:var(--muted); font-size:13px; white-space:nowrap; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#444; margin-right:4px; }
+  .dot.on { background:var(--raw); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; vertical-align:top; padding:6px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-size:13px; font-weight:600; }
+  td.mono, .live { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  td.raw { color:var(--raw); white-space:pre-wrap; word-break:break-word; width:40%; }
+  td.llm { color:var(--llm); white-space:pre-wrap; word-break:break-word; width:40%; }
+  td.meta { color:var(--muted); font-size:13px; white-space:nowrap; }
+  .muted { color:var(--muted); font-style:italic; }
+  @media (max-width: 700px) {
+    canvas { height:150px; }
+    table, thead, tbody, tr, td, th { display:block; }
+    thead { display:none; }
+    tr { border-bottom:2px solid var(--line); padding:4px 0; }
+    td { border:none; padding:2px 10px; width:auto !important; }
+    td.raw::before { content:"Raw: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
+    td.llm::before { content:"Model: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>DoomsdayCW</h1>
+  <span class="pill">source <b id="src">…</b></span>
+  <span class="pill">model <b id="llm">…</b></span>
+  <span class="pill">bursts <b id="count">0</b></span>
+  <span class="pill" id="conn">connecting…</span>
+</header>
+<main>
+  <div>
+    <canvas id="wf"></canvas>
+    <div class="scale" id="scale"></div>
+  </div>
+  <section>
+    <h2>Live decode (raw, in progress)</h2>
+    <div class="live" id="live"><span class="muted">nothing being copied</span></div>
+  </section>
+  <section>
+    <h2>Completed transmissions: raw decoded CW beside the local model output</h2>
+    <table>
+      <thead><tr><th>Time</th><th>Signal</th><th>Raw decoded CW</th><th>Model cleanup / translation</th></tr></thead>
+      <tbody id="bursts"></tbody>
+    </table>
+  </section>
+</main>
+<script>
+(function () {
+  const canvas = document.getElementById('wf');
+  const ctx = canvas.getContext('2d');
+  let bins = 256, maxHz = 3000;
+  let img = null;
+  const bursts = new Map();
+
+  function resize() {
+    const w = canvas.clientWidth * (window.devicePixelRatio || 1);
+    const h = canvas.clientHeight * (window.devicePixelRatio || 1);
+    const old = img;
+    canvas.width = Math.max(1, Math.floor(w));
+    canvas.height = Math.max(1, Math.floor(h));
+    img = ctx.createImageData(canvas.width, canvas.height);
+    if (old) {
+      // keep the bottom part of the previous image
+      const rows = Math.min(old.height, img.height);
+      for (let y = 0; y < rows; y++) {
+        const srcOff = ((old.height - rows + y) * old.width) * 4;
+        for (let x = 0; x < img.width; x++) {
+          const sx = Math.floor(x * old.width / img.width);
+          const d = (y * img.width + x) * 4, s = srcOff + sx * 4;
+          img.data[d] = old.data[s]; img.data[d+1] = old.data[s+1]; img.data[d+2] = old.data[s+2]; img.data[d+3] = 255;
+        }
+      }
+    } else {
+      for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    const sc = document.getElementById('scale');
+    sc.innerHTML = '';
+    for (let f = 0; f <= maxHz; f += 500) { const s = document.createElement('span'); s.textContent = f + ' Hz'; sc.appendChild(s); }
+  }
+
+  function colour(v) {
+    // 0..255 -> black, blue, cyan, yellow, white
+    const t = v / 255;
+    let r, g, b;
+    if (t < 0.25) { r = 0; g = 0; b = t / 0.25 * 160; }
+    else if (t < 0.5) { const u = (t - 0.25) / 0.25; r = 0; g = u * 200; b = 160 + u * 95; }
+    else if (t < 0.75) { const u = (t - 0.5) / 0.25; r = u * 255; g = 200 + u * 55; b = 255 - u * 255; }
+    else { const u = (t - 0.75) / 0.25; r = 255; g = 255; b = u * 255; }
+    return [r, g, b];
+  }
+
+  const pending = [];
+  function addRow(b64) {
+    const bin = atob(b64);
+    pending.push(bin);
+  }
+  function drawPending() {
+    if (!pending.length || !img) return;
+    const W = img.width, H = img.height, stride = W * 4;
+    // scroll up by pending.length pixels
+    const n = Math.min(pending.length, H);
+    img.data.copyWithin(0, n * stride);
+    for (let k = 0; k < n; k++) {
+      const bin = pending[pending.length - n + k];
+      const y = H - n + k;
+      for (let x = 0; x < W; x++) {
+        const bi = Math.min(bin.length - 1, Math.floor(x * bin.length / W));
+        const c = colour(bin.charCodeAt(bi));
+        const d = (y * W + x) * 4;
+        img.data[d] = c[0]; img.data[d+1] = c[1]; img.data[d+2] = c[2]; img.data[d+3] = 255;
+      }
+    }
+    pending.length = 0;
+    ctx.putImageData(img, 0, 0);
+  }
+  setInterval(drawPending, 50);
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+  function llmCell(b) {
+    switch (b.llm_status) {
+      case 'done': return esc(b.llm_text);
+      case 'pending': return '<span class="muted">waiting for model…</span>';
+      case 'unavailable': return '<span class="muted">model unavailable</span>';
+      case 'skipped': return '<span class="muted">model not used</span>';
+      case 'error': return '<span class="muted">model error</span>';
+      default: return '<span class="muted">' + esc(b.llm_status || '') + '</span>';
+    }
+  }
+
+  function renderBursts() {
+    const tb = document.getElementById('bursts');
+    const list = Array.from(bursts.values()).sort((a, b) => b.id - a.id);
+    document.getElementById('count').textContent = list.length;
+    tb.innerHTML = list.map(b =>
+      '<tr><td class="meta">' + esc(b.time_local) + '</td>' +
+      '<td class="meta">' + Math.round(b.tone_hz) + ' Hz<br>' + b.wpm.toFixed(0) + ' WPM</td>' +
+      '<td class="raw mono">' + esc(b.raw_text) + '</td>' +
+      '<td class="llm mono">' + llmCell(b) + '</td></tr>').join('');
+  }
+
+  function setStatus(s) {
+    if (s.wf_bins) bins = s.wf_bins;
+    if (s.wf_max_hz) maxHz = s.wf_max_hz;
+    document.getElementById('src').textContent = s.source + (s.audio_done ? ' (finished)' : '');
+    const el = document.getElementById('llm');
+    el.textContent = s.llm_status + (s.llm_pending > 0 ? ' (' + s.llm_pending + ' queued)' : '');
+    el.className = s.llm_available ? '' : 'warn';
+  }
+
+  function setLive(list) {
+    const el = document.getElementById('live');
+    if (!list.length) { el.innerHTML = '<span class="muted">nothing being copied</span>'; return; }
+    el.innerHTML = list.map(l =>
+      '<div class="row"><span class="tag"><span class="dot' + (l.sending ? ' on' : '') + '"></span>' +
+      Math.round(l.tone_hz) + ' Hz · ' + l.wpm.toFixed(0) + ' WPM</span><span>' + esc(l.text) + '</span></div>').join('');
+  }
+
+  function loadBursts() {
+    fetch('api/bursts?limit=300').then(r => r.json()).then(list => {
+      list.forEach(b => bursts.set(b.id, b));
+      renderBursts();
+    }).catch(() => {});
+  }
+
+  function connect() {
+    const es = new EventSource('events');
+    const conn = document.getElementById('conn');
+    es.onopen = () => { conn.textContent = 'live'; loadBursts(); };
+    es.onerror = () => { conn.textContent = 'disconnected, retrying…'; };
+    es.addEventListener('wf', e => { const d = JSON.parse(e.data); addRow(d.d); });
+    es.addEventListener('live', e => setLive(JSON.parse(e.data)));
+    es.addEventListener('status', e => setStatus(JSON.parse(e.data)));
+    es.addEventListener('burst', e => { const b = JSON.parse(e.data); bursts.set(b.id, b); renderBursts(); });
+  }
+
+  window.addEventListener('resize', resize);
+  fetch('api/status').then(r => r.json()).then(s => { setStatus(s); resize(); }).catch(() => resize());
+  loadBursts();
+  connect();
+})();
+</script>
+</body>
+</html>

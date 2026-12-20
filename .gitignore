@@ -14,3 +14,12 @@ compile_commands.json
 *.swp
 .vscode/
 .idea/
+
+# Phase 2 runtime files
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Local language model files (not stored in the repository)
+models/
+*.gguf
