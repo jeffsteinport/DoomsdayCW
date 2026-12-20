@@ -26,6 +26,7 @@
 #include "config.hpp"
 #include "replies.hpp"
 #include "stationid.hpp"
+#include "idstate.hpp"
 #include "keyer.hpp"
 #include "sendtext.hpp"
 #include "txgate.hpp"
@@ -39,6 +40,8 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <algorithm>
 
 using namespace dcw;
 
@@ -237,7 +240,9 @@ int cmd_cat(const std::vector<std::string>& a) {
     if (!have_freq && !have_mode && !have_ptt) status = true;
 
     std::printf("sending: %s\n", gate.enabled() ? "ENABLED (--enable-tx)" : "disabled");
-    if (have_ptt && ptt_on && !gate.enabled()) {
+    if (load_config(default_config_path()).tx_lockout) gate.set_lockout(true);
+    if (gate.lockout()) std::printf("transmit lockout: ON\n");
+    if (have_ptt && ptt_on && !gate.allowed()) {
         std::cerr << gate.refusal("PTT on") << "\n";
         return 3;
     }
@@ -331,7 +336,27 @@ int cmd_send(std::vector<std::string> a) {
     SendPrep p = prepare_send(join(words, 0), literal);
     print_station(cfg);
     print_prep(p, literal);
-    IdPlan id = plan_identification(p.cw, cfg.callsign, ends_contact(p.cw), add_id);
+    // Shared 10-minute identification timer (same file dcw-station uses).
+    const std::string cfg_path = cfg.path.empty() ? default_config_path() : cfg.path;
+    const std::string id_file = id_state_path(cfg_path);
+    auto wall_ms = []() -> int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch()).count();
+    };
+    IdentificationTracker ids;
+    {
+        SavedIdState st = load_id_state(id_file, cfg.callsign);
+        if (st.valid) {
+            double since = double(wall_ms() - st.ref_utc_ms) / 1000.0;
+            ids.restore(st.in_contact, since < 0 ? 0 : since, 0);
+        }
+    }
+    bool due = ids.due(0);
+    IdPlan id = plan_identification(p.cw, cfg.callsign, ends_contact(p.cw), add_id || due);
+    if (due && id.id_added && !ends_contact(p.cw))
+        id.note = "Identification DE " + cfg.callsign + " added because 10 minutes have passed since this station last identified.";
+    if (due && cfg.callsign.empty())
+        id.note = "Identification is due, but your call sign is not set in the config file, so none was added.";
     if (id.id_added) {
         p.cw = id.cw;
         std::printf("with id: %s\n", p.cw.c_str());
@@ -343,13 +368,16 @@ int cmd_send(std::vector<std::string> a) {
     KeyerOptions kopt;
     kopt.wpm = wpm;
 
-    if (!gate.enabled()) {
+    if (cfg.tx_lockout) gate.set_lockout(true);
+    if (gate.lockout()) std::printf("transmit lockout: ON (nothing will be sent)\n");
+    if (!gate.allowed()) {
         // Show the planned keying, but do not open or drive anything.
         RecordingKeyOutput rec;
         KeyerResult r = key_text(p.cw, rec, TxGate(true), [&] { KeyerOptions o = kopt; o.realtime = false; return o; }());
         std::printf("planned: %.2f s of keying, %zu line changes (not sent)\n", r.planned_seconds,
                     r.planned_changes.size());
-        std::printf("not sent: sending is not enabled (add --enable-tx to allow it)\n");
+        if (gate.lockout()) std::printf("not sent: the transmit lockout is on\n");
+        else std::printf("not sent: sending is not enabled (add --enable-tx to allow it)\n");
         if (!record.empty()) {
             std::ofstream f(record);
             for (auto& c : r.planned_changes) f << c.t_s << " " << (c.down ? "down" : "up") << "\n";
@@ -385,6 +413,12 @@ int cmd_send(std::vector<std::string> a) {
         return r.aborted ? 4 : 1;
     }
     std::printf("sent:    %.2f s (planned %.2f s)\n", r.actual_seconds, r.planned_seconds);
+    if (serial) {
+        // Only a real keying of the serial port counts as a transmission.
+        ids.note_sent(0, contains_id(p.cw, cfg.callsign), ends_contact(p.cw));
+        double since = ids.since_ref_s(0);
+        save_id_state(id_file, cfg.callsign, ids.in_contact(), wall_ms() - int64_t(std::max(0.0, since) * 1000.0));
+    }
     if (!record.empty()) {
         std::ofstream f(record);
         if (!serial) {

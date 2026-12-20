@@ -34,6 +34,7 @@
 #include "replies.hpp"
 #include "sendtext.hpp"
 #include "stationid.hpp"
+#include "idstate.hpp"
 #include "txgate.hpp"
 #include "http_server.hpp"
 #include "llm.hpp"
@@ -98,6 +99,10 @@ struct Options {
     std::string key_device, key_line;
     bool invert_key = false, invert_key_set = false;
     double id_interval = 600;
+    bool tx_lockout = false;
+    bool relay = false;
+    std::string hop_freqs;
+    double hop_interval = 300;
     DecoderOptions dec;
 };
 
@@ -127,6 +132,10 @@ Options:
   --rig-baud N      CAT serial speed (overrides config)
   --audio-dir DIR   where received burst audio is saved (default <db name>-audio)
   --enable-tx       allow sending (off by default), including from the web page
+  --tx-lockout      hard transmit lockout: nothing is sent even with --enable-tx
+  --relay           store received messages and forward them later (off by default)
+  --hop-freqs LIST  listen on these frequencies in turn, e.g. 7030000,14060000
+  --hop-interval S  seconds on each frequency when hopping (default 300)
   --key-device PATH serial port whose DTR or RTS keys the radio (overrides config)
   --key-line dtr|rts which line keys (default dtr, or config)
   --invert-key      key when the line is low instead of high
@@ -393,6 +402,10 @@ int main(int argc, char** argv) {
         else if (a == "--key-line") o.key_line = next();
         else if (a == "--invert-key") { o.invert_key = true; o.invert_key_set = true; }
         else if (a == "--id-interval") o.id_interval = std::stod(next());
+        else if (a == "--tx-lockout") o.tx_lockout = true;
+        else if (a == "--relay") o.relay = true;
+        else if (a == "--hop-freqs") o.hop_freqs = next();
+        else if (a == "--hop-interval") o.hop_interval = std::stod(next());
         else if (a == "--exit-after") o.exit_after = true;
         else if (a == "--min-freq") o.dec.min_freq_hz = std::stod(next());
         else if (a == "--max-freq") o.dec.max_freq_hz = std::stod(next());
@@ -428,6 +441,7 @@ int main(int argc, char** argv) {
     try {
         store = std::make_unique<Store>(o.db);
         store->reset_pending();
+        store->mark_unsent_pending();
     } catch (const std::exception& e) {
         std::cerr << "dcw-station: " << e.what() << "\n";
         return 1;
@@ -484,7 +498,18 @@ int main(int argc, char** argv) {
     // ------------------------------------------------------------------
     StationConfig stcfg = load_config(o.config.empty() ? default_config_path() : o.config);
     const std::string cfg_path = o.config.empty() ? default_config_path() : o.config;
+    // Station details can be changed from the web page while other threads read them.
+    std::mutex cfg_mu;
+    auto station_copy = [&]() {
+        std::lock_guard<std::mutex> lk(cfg_mu);
+        return stcfg;
+    };
+    auto my_call = [&]() { return station_copy().callsign; };
     TxGate txgate(o.enable_tx);
+    if (o.tx_lockout || stcfg.tx_lockout) txgate.set_lockout(true);
+    if (txgate.lockout()) std::printf("transmit lockout: ON (nothing will be sent, even with --enable-tx)\n");
+    std::atomic<bool> relay_on{o.relay};
+    std::printf("relay: %s\n", o.relay ? "on (received messages are stored and forwarded later)" : "off");
     {
         std::string err;
         if (!set_display_timezone(stcfg.timezone, err)) {
@@ -493,7 +518,7 @@ int main(int argc, char** argv) {
         }
     }
     std::printf("station config: %s\n", stcfg.loaded ? stcfg.path.c_str() : "none found");
-    std::printf("call sign: %s\n", stcfg.callsign.empty() ? "(not set)" : stcfg.callsign.c_str());
+    std::printf("call sign: %s\n", my_call().empty() ? "(not set)" : my_call().c_str());
     std::printf("time zone: %s (UTC is always shown too)\n", display_timezone().c_str());
     for (auto& w : stcfg.warnings) std::printf("config warning: %s\n", w.c_str());
 
@@ -513,6 +538,8 @@ int main(int argc, char** argv) {
         bool have_freq = false, have_mode = false;
         bool controls_probed = false;
         std::map<std::string, std::optional<double>> controls;
+        std::chrono::steady_clock::time_point last_probe{};
+        int probe_rounds = 0;
     } rs;
 
     auto rig_connect = [&](const std::string& model_s, const std::string& device, int baud) -> std::string {
@@ -522,6 +549,7 @@ int main(int argc, char** argv) {
         rs.have_freq = rs.have_mode = false;
         rs.controls_probed = false;
         rs.controls.clear();
+        rs.probe_rounds = 0;
         int m = cat_model_from_string(model_s);
         rs.model_setting = model_s;
         rs.device = device;
@@ -593,7 +621,19 @@ int main(int argc, char** argv) {
             // Probe each receive control once per connection. A control the
             // radio does not answer is not asked again, so status polling
             // stays quick even when the radio ignores some queries.
-            if (!rs.controls_probed) {
+            // Controls that did not answer are asked again every 30 seconds
+            // (at most 10 rounds per connection), because a radio may ignore
+            // a query while it is busy or just switched on.
+            auto nowp = std::chrono::steady_clock::now();
+            bool reprobe = rs.controls_probed && rs.probe_rounds < 10 &&
+                           nowp - rs.last_probe > std::chrono::seconds(30);
+            if (reprobe) {
+                bool missing = false;
+                for (auto& n : rs.rig.supported_controls())
+                    if (!rs.controls.count(n) || !rs.controls[n]) missing = true;
+                reprobe = missing;
+            }
+            if (!rs.controls_probed || reprobe) {
                 auto prev = rs.rig.set_reply_wait(300, 0);
                 rs.controls.clear();
                 for (auto& n : rs.rig.supported_controls()) {
@@ -602,6 +642,8 @@ int main(int argc, char** argv) {
                     rs.controls[n] = g.ok ? std::optional<double>(v) : std::optional<double>();
                 }
                 rs.controls_probed = true;
+                rs.last_probe = nowp;
+                ++rs.probe_rounds;
                 rs.rig.set_reply_wait(prev.first, prev.second);
             } else {
                 for (auto& kv : rs.controls) {
@@ -671,6 +713,8 @@ int main(int argc, char** argv) {
         bool literal = false;
         bool add_id = false;
         int64_t log_id = 0;
+        int64_t relay_id = 0;   ///< relay queue item being forwarded, or 0
+        std::string relay_cw{};   ///< text to forward (already CW), used when relay_id != 0
     };
     struct Sender {
         std::mutex mu;
@@ -708,23 +752,50 @@ int main(int argc, char** argv) {
     }
     const bool keyer_ready = txgate.enabled() && tx.key != nullptr;
 
+    // Identification timer that survives restarts and is shared with
+    // "dcw-rig send": saved in <config>.id-state as a wall-clock time.
+    const std::string id_state_file = id_state_path(cfg_path);
+    auto wall_ms = []() -> int64_t { return now_utc_ms(); };
+    // Re-read the saved state (another program, dcw-rig send, may have
+    // changed it). Caller holds tx.mu, or no sender thread runs yet.
+    auto id_sync_from_disk = [&]() {
+        SavedIdState st = load_id_state(id_state_file, my_call());
+        if (!st.valid) return;
+        double since = double(wall_ms() - st.ref_utc_ms) / 1000.0;
+        if (since < 0) since = 0;  // clock moved backwards: count from now
+        tx.ids.restore(st.in_contact, since, steady_s());
+    };
+    auto id_save = [&]() {
+        double since = tx.ids.since_ref_s(steady_s());
+        int64_t ref = wall_ms() - int64_t(std::max(0.0, since) * 1000.0);
+        save_id_state(id_state_file, my_call(), tx.ids.in_contact(), ref);
+    };
+    {
+        std::lock_guard<std::mutex> lk(tx.mu);
+        id_sync_from_disk();
+        if (tx.ids.in_contact())
+            std::printf("identification: restored the timer of a contact in progress (%.0f s since the last identification)\n",
+                        tx.ids.since_ref_s(steady_s()));
+    }
+
     // Plan the CW for a message, adding identification when it ends the
     // contact, when the operator asked for it, or when it is due on the
     // 10-minute timer. caller holds tx.mu (or no sender thread runs yet).
     auto plan_cw = [&](const std::string& typed, bool literal, bool add_id, SendPrep& p, IdPlan& id) {
         p = prepare_send(typed, literal);
+        id_sync_from_disk();
         bool due = txgate.enabled() && tx.ids.due(steady_s());
-        id = plan_identification(p.cw, stcfg.callsign, ends_contact(p.cw), add_id || due);
+        id = plan_identification(p.cw, my_call(), ends_contact(p.cw), add_id || due);
         if (due && id.id_added) {
             char ib[96];
             if (tx.ids.interval_s() >= 60 && std::fmod(tx.ids.interval_s(), 60.0) == 0)
                 std::snprintf(ib, sizeof ib, "%d minutes", int(tx.ids.interval_s() / 60));
             else
                 std::snprintf(ib, sizeof ib, "%g seconds", tx.ids.interval_s());
-            id.note = "Identification DE " + stcfg.callsign + " added because " + ib +
+            id.note = "Identification DE " + my_call() + " added because " + ib +
                       " have passed since this station last identified.";
         }
-        if (due && stcfg.callsign.empty())
+        if (due && my_call().empty())
             id.note = "Identification is due, but your call sign is not set in the config file, so none was added.";
     };
 
@@ -735,7 +806,7 @@ int main(int argc, char** argv) {
             std::lock_guard<std::mutex> lk(tx.mu);
             plan_cw(typed, literal, add_id, p, id);
         }
-        double wpm = last_heard_wpm.load() > 0 ? last_heard_wpm.load() : stcfg.wpm;
+        double wpm = last_heard_wpm.load() > 0 ? last_heard_wpm.load() : station_copy().wpm;
         std::string j = "{";
         j += "\"typed\":\"" + json_escape(p.typed) + "\",";
         j += "\"cw\":\"" + json_escape(p.cw) + "\",";
@@ -771,11 +842,12 @@ int main(int argc, char** argv) {
     http.route("/api/status", [&](const HttpRequest&) { return HttpResponse::json(status_json()); });
     http.route("/api/station", [&](const HttpRequest&) {
         std::string j = "{";
-        j += "\"callsign\":\"" + json_escape(stcfg.callsign) + "\",";
+        j += "\"callsign\":\"" + json_escape(my_call()) + "\",";
         j += "\"name\":\"" + json_escape(stcfg.name) + "\",";
         j += "\"qth\":\"" + json_escape(stcfg.qth) + "\",";
-        j += "\"wpm\":" + std::to_string(int(stcfg.wpm)) + ",";
+        j += "\"wpm\":" + std::to_string(int(station_copy().wpm)) + ",";
         j += "\"config_loaded\":" + std::string(stcfg.loaded ? "true" : "false") + ",";
+        j += "\"config_path\":\"" + json_escape(cfg_path) + "\",";
         j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
         j += "\"keyer_ready\":" + std::string(keyer_ready ? "true" : "false") + ",";
         j += "\"keyer\":\"" + json_escape(txgate.enabled() ? tx.key_desc : "not opened: sending is off") + "\",";
@@ -783,6 +855,60 @@ int main(int argc, char** argv) {
                                               : keyer_ready ? "web page sending is connected to the keyer"
                                                             : "sending enabled, but no keyer: " + tx.key_desc) + "\"";
         return HttpResponse::json(j + "}");
+    });
+    // Save station details entered on the web page (call sign, name, location, speed).
+    http.route("/api/station/save", [&](const HttpRequest& req) {
+        auto get = [&](const char* k) -> std::optional<std::string> {
+            auto it = req.params.find(k);
+            if (it == req.params.end()) return std::nullopt;
+            return it->second;
+        };
+        auto clean_text = [](std::string v) {
+            std::string o;
+            for (unsigned char c : upper_ascii(v))
+                if (c >= 32 && c != '=' && c != '#') o.push_back(char(c));
+            while (!o.empty() && o.front() == ' ') o.erase(o.begin());
+            while (!o.empty() && o.back() == ' ') o.pop_back();
+            return o;
+        };
+        std::vector<std::pair<std::string, std::string>> kv;
+        std::string err;
+        StationConfig n = station_copy();
+        if (auto v = get("callsign")) {
+            std::string c;
+            for (unsigned char ch : upper_ascii(*v))
+                if (std::isalnum(ch) || ch == '/') c.push_back(char(ch));
+            if (c.size() > 12) err = "That call sign is too long.";
+            bool digit = false, alpha = false;
+            for (char ch : c) { digit |= std::isdigit((unsigned char)ch); alpha |= std::isalpha((unsigned char)ch); }
+            if (err.empty() && !c.empty() && !(digit && alpha)) err = "A call sign has both letters and numbers, for example K2ABC.";
+            n.callsign = c;
+            kv.push_back({"callsign", c});
+        }
+        if (auto v = get("name")) { n.name = clean_text(*v); kv.push_back({"name", n.name}); }
+        if (auto v = get("qth")) { n.qth = clean_text(*v); kv.push_back({"qth", n.qth}); }
+        if (auto v = get("wpm")) {
+            double w = std::atof(v->c_str());
+            if (w < 3 || w > 60) err = "The sending speed must be between 3 and 60 WPM.";
+            else { n.wpm = w; kv.push_back({"wpm", std::to_string(int(w))}); }
+        }
+        if (!err.empty()) return HttpResponse::json("{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}", 400);
+        std::string serr;
+        if (!kv.empty() && !save_config_values(cfg_path, kv, serr))
+            return HttpResponse::json("{\"ok\":false,\"error\":\"Could not save the settings: " + json_escape(serr) + "\"}", 500);
+        {
+            std::lock_guard<std::mutex> lk(cfg_mu);
+            bool call_changed = stcfg.callsign != n.callsign;
+            stcfg.callsign = n.callsign;
+            stcfg.name = n.name;
+            stcfg.qth = n.qth;
+            stcfg.wpm = n.wpm;
+            stcfg.loaded = true;
+            (void)call_changed;
+        }
+        std::printf("station details saved: call sign %s\n", n.callsign.empty() ? "(not set)" : n.callsign.c_str());
+        std::fflush(stdout);
+        return HttpResponse::json("{\"ok\":true}");
     });
     http.route("/api/send/preview", [&](const HttpRequest& req) {
         auto get = [&](const char* k) {
@@ -801,7 +927,7 @@ int main(int argc, char** argv) {
             auto it = req.params.find("text");
             if (it != req.params.end()) heard = it->second;
         }
-        ReplyPlan p = suggest_replies(heard, stcfg);
+        ReplyPlan p = suggest_replies(heard, station_copy());
         std::string j = "{\"heard\":\"" + json_escape(heard) + "\",";
         j += "\"situation\":\"" + json_escape(p.situation) + "\",";
         j += "\"other_call\":\"" + json_escape(p.other_call) + "\",";
@@ -953,10 +1079,10 @@ int main(int argc, char** argv) {
         return HttpResponse::json(j + "]}");
     });
     http.route("/api/cq", [&](const HttpRequest&) {
-        if (stcfg.callsign.empty()) {
-            return HttpResponse::json("{\"ok\":false,\"error\":\"Your call sign is not set. Add callsign = <your call> to the station config file.\"}");
+        if (my_call().empty()) {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"Your call sign is not set. Enter it under Your station details in the Send section, or add callsign = <your call> to the station config file.\"}");
         }
-        std::string cw = "CQ CQ CQ DE " + stcfg.callsign + " " + stcfg.callsign + " K";
+        std::string cw = "CQ CQ CQ DE " + my_call() + " " + my_call() + " K";
         return HttpResponse::json("{\"ok\":true,\"label\":\"Call anyone (CQ)\",\"cw\":\"" + json_escape(cw) +
                                   "\",\"english\":\"" + json_escape(prepare_send(cw, true).english) + "\"}");
     });
@@ -1027,10 +1153,41 @@ int main(int argc, char** argv) {
         j += "\"channel_busy\":" + std::string(channel_is_busy() ? "true" : "false") + ",";
         j += "\"last_result\":\"" + json_escape(tx.last_result) + "\",";
         j += "\"seq\":" + std::to_string(tx.seq) + ",";
-        j += "\"in_contact\":" + std::string(tx.ids.in_contact() ? "true" : "false");
+        j += "\"in_contact\":" + std::string(tx.ids.in_contact() ? "true" : "false") + ",";
+        j += "\"lockout\":" + std::string(txgate.lockout() ? "true" : "false") + ",";
+        j += "\"relay\":" + std::string(relay_on.load() ? "true" : "false");
         return j + "}";
     };
     http.route("/api/send/status", [&](const HttpRequest&) { return HttpResponse::json(tx_status_json()); });
+
+    // Hard transmit lockout. Turning it on is always allowed. Turning it off
+    // does not enable sending by itself: --enable-tx is still required.
+    http.route("/api/lockout", [&](const HttpRequest& req) {
+        if (req.params.count("on")) {
+            bool on = param(req, "on") == "1";
+            txgate.set_lockout(on);
+            if (on) tx.abort = true;  // stop a transmission in progress
+            std::string serr;
+            save_config_values(cfg_path, {{"tx_lockout", on ? "yes" : "no"}}, serr);
+            std::printf("transmit lockout: %s (set from the web page)\n", on ? "ON" : "off");
+            std::fflush(stdout);
+        }
+        return HttpResponse::json(std::string("{\"ok\":true,\"lockout\":") + (txgate.lockout() ? "true" : "false") +
+                                  ",\"tx_enabled\":" + (txgate.enabled() ? "true" : "false") + "}");
+    });
+    http.route("/api/relay", [&](const HttpRequest& req) {
+        if (param(req, "on") == "1" || param(req, "on") == "0") relay_on = param(req, "on") == "1";
+        if (!param(req, "drop").empty()) store->set_relay_status(std::atoll(param(req, "drop").c_str()), "dropped", "Dropped by the operator.");
+        std::string j = "{\"relay\":" + std::string(relay_on.load() ? "true" : "false") + ",\"items\":[";
+        auto v = store->recent_relay(100);
+        for (size_t i = 0; i < v.size(); ++i) {
+            const auto& r = v[i];
+            j += std::string(i ? "," : "") + "{\"id\":" + std::to_string(r.id) + ",\"time_local\":\"" + json_escape(zone_time_string(r.time_utc_ms)) +
+                 "\",\"time_utc\":\"" + json_escape(utc_time_string(r.time_utc_ms)) + "\",\"text\":\"" + json_escape(r.text) +
+                 "\",\"status\":\"" + json_escape(r.status) + "\",\"note\":\"" + json_escape(r.note) + "\"}";
+        }
+        return HttpResponse::json(j + "]}");
+    });
 
     http.route("/api/send", [&](const HttpRequest& req) {
         std::string typed = param(req, "text");
@@ -1062,6 +1219,16 @@ int main(int argc, char** argv) {
         };
         if (id.cw.find_first_not_of(' ') == std::string::npos) {
             return reply("empty", "Nothing to send: the message is empty.", false, 400);
+        }
+        if (txgate.lockout()) {
+            std::string note = "Not sent: the transmit lockout is on. Nothing is sent while the lockout is on.";
+            log("not_sent", note);
+            {
+                std::lock_guard<std::mutex> lk(tx.mu);
+                tx.last_result = note;
+                ++tx.seq;
+            }
+            return reply("not_sent", note, false, 403);
         }
         if (!txgate.enabled()) {
             std::string note = "Not sent: sending is off. Start dcw-station with --enable-tx to allow sending.";
@@ -1130,13 +1297,16 @@ int main(int argc, char** argv) {
         tx.last_result = "Held message cancelled. Nothing was sent.";
         ++tx.seq;
         lk.unlock();
-        ContactEntry e;
-        e.time_utc_ms = now_utc_ms();
-        e.direction = "tx";
-        e.status = "not_sent";
-        e.typed = job.typed;
-        e.note = "Held message cancelled by the operator. Not sent.";
-        store->add_contact(e);
+        std::string note = "Held message cancelled by the operator. Not sent.";
+        if (job.log_id <= 0 || !store->update_contact_status(job.log_id, "not_sent", note)) {
+            ContactEntry e;
+            e.time_utc_ms = now_utc_ms();
+            e.direction = "tx";
+            e.status = "not_sent";
+            e.typed = job.typed;
+            e.note = note;
+            store->add_contact(e);
+        }
         return HttpResponse::json("{\"ok\":true}");
     });
     http.route("/api/send/abort", [&](const HttpRequest&) {
@@ -1247,6 +1417,48 @@ int main(int argc, char** argv) {
 
     std::fflush(stdout);
 
+    // Band hopping (Phase 4): listen on several frequencies in turn. This only
+    // changes the receive frequency through CAT. It never transmits, and it
+    // waits while a message is being sent or held.
+    std::thread hop_th;
+    if (!o.hop_freqs.empty()) {
+        std::vector<double> hops;
+        std::istringstream hin(o.hop_freqs);
+        std::string hf;
+        while (std::getline(hin, hf, ',')) {
+            double v = std::atof(hf.c_str());
+            if (v > 0 && v < 1000) v *= 1e6;        // MHz
+            else if (v >= 1000 && v < 100000) v *= 1e3;  // kHz
+            if (v >= 100000) hops.push_back(v);
+        }
+        double interval = o.hop_interval >= 10 ? o.hop_interval : 10;
+        if (hops.empty()) {
+            std::printf("band hopping: no valid frequencies in --hop-freqs\n");
+        } else {
+            std::printf("band hopping: %zu frequencies, %.0f s each (receive only)\n", hops.size(), interval);
+            hop_th = std::thread([&, hops, interval]() {
+                size_t idx = 0;
+                auto next_hop = std::chrono::steady_clock::now();
+                while (!g_stop) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    if (std::chrono::steady_clock::now() < next_hop) continue;
+                    {
+                        std::lock_guard<std::mutex> lk(tx.mu);
+                        if (tx.active || tx.held) continue;  // do not hop while sending or waiting to send
+                    }
+                    std::lock_guard<std::mutex> lk(rs.mu);
+                    if (!rs.connected) { next_hop = std::chrono::steady_clock::now() + std::chrono::seconds(5); continue; }
+                    double f = hops[idx % hops.size()];
+                    CatResult r = rs.rig.set_freq(f);
+                    std::printf("band hopping: set %.0f Hz %s\n", f, r.ok ? "ok" : ("failed: " + r.error).c_str());
+                    std::fflush(stdout);
+                    ++idx;
+                    next_hop = std::chrono::steady_clock::now() + std::chrono::milliseconds(int64_t(interval * 1000));
+                }
+            });
+        }
+    }
+
     // Sender thread: keys the next message when the channel is clear.
     tx.th = std::thread([&]() {
         std::unique_lock<std::mutex> lk(tx.mu);
@@ -1255,11 +1467,60 @@ int main(int argc, char** argv) {
             if (tx.stop || g_stop) {
                 if (tx.held && tx.state == "held") {
                     tx.last_result = "Held message was not sent: stopping.";
+                    if (tx.held->log_id > 0) {
+                        try { store->update_contact_status(tx.held->log_id, "not_sent", "Held message was not sent: the program stopped."); } catch (...) {}
+                    }
                     tx.held.reset();
                 }
                 break;
             }
+            // Relay: when nothing else is waiting, pick the oldest stored
+            // message and queue it for forwarding. It is only keyed if sending
+            // is allowed, the lockout is off, and the channel is clear.
+            if (!tx.held && !tx.active && relay_on.load() && txgate.allowed() && keyer_ready && !channel_is_busy()) {
+                try {
+                    auto items = store->relay_items("stored", 1);
+                    if (!items.empty()) {
+                        TxJob job;
+                        job.typed = items[0].text;
+                        job.literal = true;
+                        job.relay_id = items[0].id;
+                        job.relay_cw = items[0].text;
+                        ContactEntry e;
+                        e.time_utc_ms = now_utc_ms();
+                        e.direction = "tx";
+                        e.status = "queued";
+                        e.typed = items[0].text;
+                        e.text = items[0].text;
+                        e.english = prepare_send(items[0].text, true).english;
+                        e.note = "Relay: forwarding a stored message.";
+                        job.log_id = store->add_contact(e);
+                        store->set_relay_status(items[0].id, "forwarding", "Being forwarded.");
+                        tx.held = job;
+                        tx.state = "sending";
+                        ++tx.seq;
+                    }
+                } catch (const std::exception& ex) { std::cerr << "dcw-station: " << ex.what() << "\n"; }
+            }
             if (!tx.held || tx.active) continue;
+            if (!txgate.allowed()) {
+                // Lockout (or sending not enabled): keep nothing waiting that could go out later by surprise.
+                const char* why = txgate.lockout() ? "Not sent: the transmit lockout is on."
+                                                   : "Not sent: sending is not enabled.";
+                if (tx.held->log_id > 0) {
+                    try { store->update_contact_status(tx.held->log_id, "not_sent", why); } catch (...) {}
+                }
+                if (tx.held->relay_id) {
+                    // Put a relay message that was waiting back in the queue, so it can be
+                    // forwarded later when sending is allowed and the lockout is off.
+                    try { store->set_relay_status(tx.held->relay_id, "stored", "Waiting: not forwarded while sending is blocked."); } catch (...) {}
+                }
+                tx.held.reset();
+                tx.state = "idle";
+                tx.last_result = why;
+                ++tx.seq;
+                continue;
+            }
             if (channel_is_busy()) {
                 if (tx.state != "held") {
                     tx.state = "held";
@@ -1274,6 +1535,14 @@ int main(int argc, char** argv) {
             IdPlan id;
             // Plan again now: identification may have become due while held.
             plan_cw(job.typed, job.literal, job.add_id, p, id);
+            if (job.relay_id) {
+                // Forwarding a stored message: send it as it was received, and
+                // identify this station if the identification rules require it.
+                id_sync_from_disk();
+                bool due = tx.ids.due(steady_s());
+                id = plan_identification(job.relay_cw, my_call(), false, due);
+                if (!id.id_added) id.cw = job.relay_cw;
+            }
             tx.active = true;
             tx.state = "sending";
             tx.current_cw = id.cw;
@@ -1283,12 +1552,12 @@ int main(int argc, char** argv) {
             lk.unlock();
 
             KeyerOptions kopt;
-            kopt.wpm = last_heard_wpm.load() > 0 ? last_heard_wpm.load() : stcfg.wpm;
+            kopt.wpm = last_heard_wpm.load() > 0 ? last_heard_wpm.load() : station_copy().wpm;
             std::atomic<bool> stop_flag{false};
             // Abort when the program is stopping.
             std::thread watcher([&]() {
                 while (!stop_flag.load()) {
-                    if (g_stop) tx.abort = true;
+                    if (g_stop || txgate.lockout()) tx.abort = true;
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
             });
@@ -1322,14 +1591,25 @@ int main(int argc, char** argv) {
                 e.note = "Keying failed: " + kr.error;
                 result = e.note;
             }
-            try { store->add_contact(e); } catch (const std::exception& ex) { std::cerr << "dcw-station: " << ex.what() << "\n"; }
+            // One log line per message: update the held/queued line instead of
+            // adding a second line for the result.
+            try {
+                if (job.log_id <= 0 || !store->update_contact(job.log_id, e.status, e.text, e.english, e.note))
+                    store->add_contact(e);
+                if (job.relay_id) {
+                    if (kr.ok) store->set_relay_status(job.relay_id, "forwarded", "Forwarded by the relay.");
+                    else store->set_relay_status(job.relay_id, "failed", e.note);
+                }
+            } catch (const std::exception& ex) { std::cerr << "dcw-station: " << ex.what() << "\n"; }
             std::printf("send: %s [%s]\n", id.cw.c_str(), e.status.c_str());
             std::fflush(stdout);
 
             lk.lock();
             if (kr.ok || kr.aborted) {
                 // Count an aborted transmission as a transmission: part of it went out.
-                tx.ids.note_sent(done, contains_id(id.cw, stcfg.callsign), ends_contact(id.cw));
+                id_sync_from_disk();
+                tx.ids.note_sent(done, contains_id(id.cw, my_call()), ends_contact(id.cw));
+                id_save();
             }
             tx.active = false;
             tx.current_cw.clear();
@@ -1396,11 +1676,28 @@ int main(int argc, char** argv) {
             e.text = b.raw_text;
             e.english = prepare_send(b.raw_text, true).english;
             e.burst_id = r.id;
-            ReplyPlan rp = suggest_replies(b.raw_text, stcfg);
+            ReplyPlan rp = suggest_replies(b.raw_text, station_copy());
             e.other_call = rp.other_call;
             try { store->add_contact(e); } catch (const std::exception& ex) { std::cerr << "dcw-station: " << ex.what() << "\n"; }
         }
         if (b.wpm > 0) last_heard_wpm = b.wpm;
+        if (relay_on.load()) {
+            // Store the received message for forwarding later. Our own
+            // forwarded messages are not heard by this receiver while sending,
+            // but skip anything that is only noise.
+            std::string t = b.raw_text;
+            size_t letters = 0;
+            for (unsigned char c : t) if (std::isalnum(c)) ++letters;
+            if (letters >= 3) {
+                RelayItem ri;
+                ri.time_utc_ms = r.time_utc_ms;
+                ri.burst_id = r.id;
+                ri.text = t;
+                ri.status = "stored";
+                ri.note = "Stored for forwarding.";
+                try { store->add_relay(ri); } catch (const std::exception& ex) { std::cerr << "dcw-station: " << ex.what() << "\n"; }
+            }
+        }
         {
             // Alert when CQ or our call sign is heard.
             std::string up = upper_ascii(b.raw_text);
@@ -1411,7 +1708,7 @@ int main(int argc, char** argv) {
                 std::string bare;
                 for (char c : w) if (std::isalnum((unsigned char)c) || c == '/') bare.push_back(c);
                 if (bare == "CQ") cq = true;
-                if (!stcfg.callsign.empty() && bare == stcfg.callsign) mine = true;
+                if (!my_call().empty() && bare == my_call()) mine = true;
             }
             if (cq || mine) {
                 std::string j = "{\"id\":" + std::to_string(r.id) + ",\"reason\":\"" +
@@ -1522,6 +1819,7 @@ int main(int argc, char** argv) {
         tx.cv.notify_all();
     }
     if (tx.th.joinable()) tx.th.join();
+    if (hop_th.joinable()) hop_th.join();
     if (tx.key) tx.key->close();
 
     http.stop();
