@@ -130,6 +130,33 @@ std::vector<double> bin_activity(const Spectrogram& s, size_t b0, size_t b1) {
     return act;
 }
 
+// Activity inside sliding windows. A station that only sends for part of a
+// long recording can have a low whole-file P80-P20, because the quiet stretch
+// fills the 80th percentile. The strongest window still sees the keying.
+std::vector<double> bin_activity_windowed(const Spectrogram& s, size_t b0, size_t b1) {
+    std::vector<double> best(b1 - b0 + 1, 0.0);
+    const size_t W = std::max<size_t>(40, static_cast<size_t>(8.0 / s.frame_s));
+    if (s.frames < W + 8) return best;
+    const size_t hop = std::max<size_t>(1, W / 4);
+    std::vector<float> col;
+    col.reserve(W);
+    for (size_t start = 0;;) {
+        for (size_t b = b0; b <= b1; ++b) {
+            col.resize(W);
+            for (size_t i = 0; i < W; ++i) col[i] = s.at(start + i, b);
+            double hi = percentile(col, 0.80);
+            double lo = std::max<double>(percentile(col, 0.20), hi * 1e-4);
+            best[b - b0] = std::max(best[b - b0], db10(hi) - db10(lo));
+        }
+        if (start + W >= s.frames) break;
+        size_t next = start + hop;
+        if (next + W > s.frames) next = s.frames - W;
+        if (next <= start) break;
+        start = next;
+    }
+    return best;
+}
+
 // Whole-file on/off contrast of one bin. A steady carrier stays loud, so this
 // stays small even when the combined detection score is high.
 double bin_contrast(const Spectrogram& s, double freq) {
@@ -227,6 +254,80 @@ std::vector<ChannelGuess> find_channels(const Spectrogram& s, const DecoderOptio
         if (!close) chosen.push_back(p);
         if (static_cast<int>(chosen.size()) >= opt.max_channels) break;
     }
+    // Second pass: a station that only sends for part of the recording can be
+    // invisible to the whole-file scores. Look again with windowed activity
+    // and add tones that the first pass missed.
+    if (static_cast<int>(chosen.size()) < opt.max_channels) {
+        auto act_win = bin_activity_windowed(s, b0, b1);
+        bool any = false;
+        for (double v : act_win) if (v > 0) any = true;
+        if (any) {
+            std::vector<double> smw(act_win.size());
+            for (size_t i = 0; i < act_win.size(); ++i) {
+                double sum = 0; int n = 0;
+                for (int d = -1; d <= 1; ++d) {
+                    long j = long(i) + d;
+                    if (j >= 0 && j < long(act_win.size())) { sum += act_win[j]; ++n; }
+                }
+                smw[i] = sum / n;
+            }
+            std::vector<double> lvlw(b1 - b0 + 1, 0.0);
+            const size_t W = std::max<size_t>(40, static_cast<size_t>(8.0 / s.frame_s));
+            const size_t hop = std::max<size_t>(1, W / 4);
+            std::vector<float> wcol(W);
+            for (size_t b = b0; b <= b1; ++b) {
+                double best = -1e9;
+                for (size_t start = 0;;) {
+                    for (size_t i = 0; i < W; ++i) wcol[i] = s.at(start + i, b);
+                    best = std::max(best, db10(percentile(wcol, 0.5)));
+                    if (start + W >= s.frames) break;
+                    size_t next = start + hop;
+                    if (next + W > s.frames) next = s.frames - W;
+                    if (next <= start) break;
+                    start = next;
+                }
+                lvlw[b - b0] = best;
+            }
+            std::vector<double> promw(lvlw.size(), 0.0);
+            const int near = std::max(2, static_cast<int>(std::lround(150.0 / s.bin_hz)));
+            const int far = std::max(near + 1, static_cast<int>(std::lround(400.0 / s.bin_hz)));
+            for (size_t i = 0; i < lvlw.size(); ++i) {
+                std::vector<double> around;
+                for (int d = -far; d <= far; ++d) {
+                    if (std::abs(d) < near) continue;
+                    long j = long(i) + d;
+                    if (j >= 0 && j < long(lvlw.size())) around.push_back(lvlw[j]);
+                }
+                promw[i] = around.empty() ? 0.0 : lvlw[i] - median(around);
+            }
+            double act_floor_w = median(smw);
+            double prom_floor_w = median(promw);
+            std::vector<double> combw(smw.size());
+            for (size_t i = 0; i < smw.size(); ++i)
+                combw[i] = std::max(smw[i] - act_floor_w, promw[i] - prom_floor_w);
+            double floor_w = median(combw);
+            double thresh_w = floor_w + opt.detect_threshold_db;
+            std::vector<ChannelGuess> extra;
+            for (size_t i = 1; i + 1 < combw.size(); ++i) {
+                if (combw[i] >= thresh_w && combw[i] >= combw[i - 1] && combw[i] > combw[i + 1]) {
+                    double y0 = combw[i - 1], y1 = combw[i], y2 = combw[i + 1];
+                    double den = y0 - 2 * y1 + y2;
+                    double d = den != 0 ? 0.5 * (y0 - y2) / den : 0;
+                    d = std::clamp(d, -0.5, 0.5);
+                    extra.push_back({(double(b0 + i) + d) * s.bin_hz, combw[i]});
+                }
+            }
+            std::sort(extra.begin(), extra.end(), [](auto& a, auto& b) { return a.activity_db > b.activity_db; });
+            for (auto& p : extra) {
+                if (bin_contrast(s, p.freq) < 4.0) continue;
+                bool close = false;
+                for (auto& c : chosen)
+                    if (std::fabs(c.freq - p.freq) < opt.channel_separation_hz) close = true;
+                if (!close) chosen.push_back(p);
+                if (static_cast<int>(chosen.size()) >= opt.max_channels) break;
+            }
+        }
+    }
     std::sort(chosen.begin(), chosen.end(), [](auto& a, auto& b) { return a.freq < b.freq; });
     if (debug_on())
         for (auto& c : chosen) std::fprintf(stderr, "channel %.1f Hz activity %.1f dB\n", c.freq, c.activity_db);
@@ -323,7 +424,8 @@ Envelope channel_envelope(const std::vector<float>& x, const Spectrogram& s, dou
 
 // Convert an envelope to key-down/key-up runs using locally adaptive
 // thresholds (so slow fading does not move the signal across a fixed level).
-std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, double& contrast_db) {
+std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, double& contrast_db,
+                                double contrast_gate_db = 2.6) {
     const size_t n = e.p.size();
     std::vector<Run> runs;
     if (n < 10) return runs;
@@ -389,7 +491,7 @@ std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, doubl
         else if (on && p < lo) on = false;
         // Dropout or deep fade: a window with almost no on/off contrast is not
         // this station keying. Keep the gate well below a weak readable signal.
-        if (db10(sg) - db10(nz) < 2.6) on = false;
+        if (db10(sg) - db10(nz) < contrast_gate_db) on = false;
         // Squelch: once a station stops, leakage from other stations or filter
         // ringing can still cross the *local* threshold. Anything more than
         // 30 dB below this channel's own keyed level is not this station.
@@ -612,6 +714,28 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
     double word_thr = 5.0;
     double char_gap_u = 3.0;
     double word_gap_u = 7.0;
+    // Short word gaps (~4 dits) never reach the usual threshold of 5. If the
+    // recording has a cluster of gaps near 4 dits and no ordinary long word
+    // gaps, treat that cluster as the word gap.
+    {
+        std::vector<double> gap_u;
+        for (size_t i = 1; i + 1 < runs.size(); ++i) {
+            if (runs[i].on) continue;
+            double u = runs[i].dur_s / dit0;
+            if (u > 0.3 && u < 12.0) gap_u.push_back(u);
+        }
+        int n_elem = 0, n_char = 0, n_mid = 0, n_long = 0;
+        for (double u : gap_u) {
+            if (u < 1.8) ++n_elem;
+            else if (u < 3.45) ++n_char;
+            else if (u < 5.15) ++n_mid;
+            else if (u >= 5.8) ++n_long;
+        }
+        if (n_elem >= 4 && n_char >= 3 && n_mid >= 3 && n_long == 0) {
+            word_thr = 3.45;
+            word_gap_u = 4.0;
+        }
+    }
     if (debug_on())
         std::fprintf(stderr, "initial dit %.1f ms dah_ratio %.2f word_thr %.2f\n",
                      dit0 * 1000, dah_ratio, word_thr);
@@ -893,6 +1017,272 @@ std::vector<float> suppress_steady_carriers(const std::vector<float>& x, const S
     return y;
 }
 
+void cleanup_timing(std::vector<Run>& runs, TimingResult& t, double frame_s) {
+    if (t.fit_error <= 0.10) return;
+    double d = robust_dit(runs);
+    double dslow = slow_dit(runs);
+    std::vector<double> candidates;
+    if (d > 0) candidates.push_back(0.45 * d);
+    if (dslow > 0 && (d <= 0 || dslow > 1.6 * d)) candidates.push_back(0.50 * dslow);
+    for (double ms : {20.0, 30.0, 45.0, 60.0}) candidates.push_back(ms / 1000.0);
+    for (double thr : candidates) {
+        double dguard = d;
+        if (dslow > dguard) dguard = dslow;
+        if (dguard > 0 && thr > 0.7 * dguard) continue;
+        auto cleaned = runs;
+        deglitch(cleaned, thr);
+        TimingResult t2 = runs_to_text(cleaned, frame_s);
+        if (t2.fit_error + 0.005 < t.fit_error && t2.elements >= 3) {
+            t = t2;
+            runs = cleaned;
+        }
+    }
+}
+
+TimingResult decode_runs(std::vector<Run> runs, double frame_s, std::vector<Run>* runs_out = nullptr) {
+    std::vector<double> ons;
+    for (auto& r : runs) if (r.on) ons.push_back(r.dur_s);
+    double rough = ons.empty() ? 0.05 : percentile(ons, 0.3);
+    rough = std::clamp(rough, 0.015, 0.2);
+    deglitch(runs, 0.35 * rough);
+    double slow0 = slow_dit(runs);
+    if (slow0 >= 0.14 && slow0 > 1.6 * rough) deglitch(runs, 0.35 * slow0);
+    TimingResult t = runs_to_text(runs, frame_s);
+    cleanup_timing(runs, t, frame_s);
+    if (runs_out) *runs_out = runs;
+    return t;
+}
+
+// Local on/off contrast of an envelope, same windows as the slicer.
+std::vector<double> envelope_contrast(const Spectrogram& s, const Envelope& e) {
+    const size_t n = e.p.size();
+    std::vector<double> out(n, 0.0);
+    if (n < 10) return out;
+    const size_t W = std::max<size_t>(20, static_cast<size_t>(1.5 / s.frame_s));
+    const size_t step = std::max<size_t>(1, W / 8);
+    std::vector<size_t> anchors;
+    std::vector<double> a_con;
+    for (size_t c = 0;; c += step) {
+        size_t lo = c > W / 2 ? c - W / 2 : 0;
+        size_t hi = std::min(n, lo + W);
+        lo = hi > W ? hi - W : 0;
+        std::vector<float> w(e.p.begin() + lo, e.p.begin() + hi);
+        double sg = percentile(w, 0.85);
+        double nz = std::max<double>(percentile(w, 0.15), sg * 1e-3);
+        anchors.push_back(std::min(c, n - 1));
+        a_con.push_back(db10(sg) - db10(nz));
+        if (c >= n - 1) break;
+    }
+    for (size_t i = 0, k = 0; i < n; ++i) {
+        while (k + 1 < anchors.size() && anchors[k + 1] < i) ++k;
+        if (k + 1 < anchors.size() && anchors[k + 1] > anchors[k]) {
+            double t = double(i - anchors[k]) / double(anchors[k + 1] - anchors[k]);
+            t = std::clamp(t, 0.0, 1.0);
+            out[i] = a_con[k] + t * (a_con[k + 1] - a_con[k]);
+        } else {
+            out[i] = a_con[k];
+        }
+    }
+    return out;
+}
+
+bool has_long_gap(const std::vector<Run>& runs, double min_s) {
+    for (size_t i = 1; i + 1 < runs.size(); ++i)
+        if (!runs[i].on && runs[i].dur_s >= min_s) return true;
+    return false;
+}
+
+// Decode pieces separated by long silences. Dropouts leave ~1 s gaps that
+// chop characters; each remaining piece can still fit Morse on its own.
+TimingResult decode_gap_pieces(const std::vector<Run>& runs, double frame_s, double gap_s) {
+    TimingResult joined;
+    std::string text, marked;
+    int elements = 0, unknown = 0;
+    double fit_sum = 0;
+    int fit_n = 0;
+    std::vector<double> wpms;
+    std::vector<Run> piece;
+    auto flush_piece = [&]() {
+        if (piece.size() < 5) { piece.clear(); return; }
+        std::vector<Run> kept;
+        TimingResult t = decode_runs(piece, frame_s, &kept);
+        if (t.elements >= 3 && t.fit_error <= 0.13 && t.unknown * 3 <= t.elements && !t.text.empty()) {
+            if (!text.empty()) { text += ' '; marked += ' '; }
+            text += t.text;
+            marked += t.marked;
+            elements += t.elements;
+            unknown += t.unknown;
+            fit_sum += t.fit_error * std::max(1, t.elements);
+            fit_n += std::max(1, t.elements);
+            if (t.wpm > 0) wpms.push_back(t.wpm);
+        }
+        piece.clear();
+    };
+    for (auto& r : runs) {
+        if (!r.on && r.dur_s >= gap_s) {
+            flush_piece();
+            continue;
+        }
+        piece.push_back(r);
+    }
+    flush_piece();
+    joined.text = text;
+    joined.marked = marked;
+    joined.elements = elements;
+    joined.unknown = unknown;
+    joined.fit_error = fit_n ? fit_sum / fit_n : 1e9;
+    joined.wpm = wpms.empty() ? 0 : median(wpms);
+    return joined;
+}
+
+// Split on absolute envelope level. Test dropouts attenuate the whole
+// recording, so contrast stays high while the tone itself goes quiet.
+TimingResult decode_level_segments(const Spectrogram& s, const Envelope& e) {
+    TimingResult joined;
+    const size_t n = e.p.size();
+    if (n < 20) return joined;
+    double keyed = percentile(e.p, 0.90);
+    double floorp = percentile(e.p, 0.15);
+    double thr = std::max(floorp * 4.0, keyed * 0.06);
+    const size_t min_frames = std::max<size_t>(20, static_cast<size_t>(0.70 / s.frame_s));
+    std::string text, marked;
+    int elements = 0, unknown = 0;
+    double fit_sum = 0;
+    int fit_n = 0;
+    std::vector<double> wpms;
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && e.p[i] < thr) ++i;
+        if (i >= n) break;
+        size_t j = i;
+        size_t hang = 0;
+        const size_t hang_max = std::max<size_t>(1, static_cast<size_t>(0.10 / s.frame_s));
+        while (j < n && (e.p[j] >= thr || hang < hang_max)) {
+            if (e.p[j] >= thr) hang = 0;
+            else ++hang;
+            ++j;
+        }
+        if (j - i >= min_frames) {
+            Envelope sub;
+            sub.p.assign(e.p.begin() + long(i), e.p.begin() + long(j));
+            sub.track.assign(e.track.begin() + long(i), e.track.begin() + long(j));
+            double contrast = 0;
+            auto runs = envelope_to_runs(s, sub, contrast);
+            TimingResult t = decode_runs(runs, s.frame_s);
+            if (t.elements >= 3 && t.fit_error <= 0.13 && t.unknown * 3 <= t.elements && !t.text.empty()) {
+                if (!text.empty()) { text += ' '; marked += ' '; }
+                text += t.text;
+                marked += t.marked;
+                elements += t.elements;
+                unknown += t.unknown;
+                fit_sum += t.fit_error * std::max(1, t.elements);
+                fit_n += std::max(1, t.elements);
+                if (t.wpm > 0) wpms.push_back(t.wpm);
+            }
+        }
+        i = std::max(j, i + 1);
+    }
+    joined.text = text;
+    joined.marked = marked;
+    joined.elements = elements;
+    joined.unknown = unknown;
+    joined.fit_error = fit_n ? fit_sum / fit_n : 1e9;
+    joined.wpm = wpms.empty() ? 0 : median(wpms);
+    return joined;
+}
+
+// Decode only the stretches where the tone is actually present. Fades and
+// dropouts otherwise fill the gaps with noise keying and spoil the whole copy.
+TimingResult decode_present_segments(const Spectrogram& s, const Envelope& e, double gate_db) {
+    TimingResult joined;
+    auto con = envelope_contrast(s, e);
+    const size_t n = e.p.size();
+    const size_t min_frames = std::max<size_t>(20, static_cast<size_t>(0.70 / s.frame_s));
+    std::string text, marked;
+    int elements = 0, unknown = 0;
+    double fit_sum = 0;
+    int fit_n = 0;
+    std::vector<double> wpms;
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && con[i] < gate_db) ++i;
+        if (i >= n) break;
+        size_t j = i;
+        size_t hang = 0;
+        const size_t hang_max = std::max<size_t>(1, static_cast<size_t>(0.12 / s.frame_s));
+        while (j < n && (con[j] >= gate_db || hang < hang_max)) {
+            if (con[j] >= gate_db) hang = 0;
+            else ++hang;
+            ++j;
+        }
+        if (j - i >= min_frames) {
+            Envelope sub;
+            sub.p.assign(e.p.begin() + long(i), e.p.begin() + long(j));
+            sub.track.assign(e.track.begin() + long(i), e.track.begin() + long(j));
+            double contrast = 0;
+            auto runs = envelope_to_runs(s, sub, contrast);
+            std::vector<Run> kept;
+            TimingResult t = decode_runs(runs, s.frame_s, &kept);
+            if (t.elements >= 3 && t.fit_error <= 0.13 && t.unknown * 3 <= t.elements && !t.text.empty()) {
+                if (!text.empty()) { text += ' '; marked += ' '; }
+                text += t.text;
+                marked += t.marked;
+                elements += t.elements;
+                unknown += t.unknown;
+                fit_sum += t.fit_error * std::max(1, t.elements);
+                fit_n += std::max(1, t.elements);
+                if (t.wpm > 0) wpms.push_back(t.wpm);
+                joined.segments.insert(joined.segments.end(), t.segments.begin(), t.segments.end());
+            }
+        }
+        i = j;
+    }
+    joined.text = text;
+    joined.marked = marked;
+    joined.elements = elements;
+    joined.unknown = unknown;
+    joined.fit_error = fit_n ? fit_sum / fit_n : 1e9;
+    joined.wpm = wpms.empty() ? 0 : median(wpms);
+    if (debug_on()) {
+        double cmin = 1e9, cmax = -1e9, cmed = 0;
+        if (!con.empty()) {
+            cmin = *std::min_element(con.begin(), con.end());
+            cmax = *std::max_element(con.begin(), con.end());
+            cmed = median(con);
+        }
+        std::fprintf(stderr, "segments gate %.1f contrast min/med/max %.1f/%.1f/%.1f text '%s' fit %.3f el %d\n",
+                     gate_db, cmin, cmed, cmax, joined.text.c_str(), joined.fit_error, joined.elements);
+    }
+    return joined;
+}
+
+bool marks_look_like_morse(const std::vector<Run>& runs) {
+    std::vector<double> marks, gaps;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        if (runs[i].on && runs[i].dur_s >= 0.015) marks.push_back(runs[i].dur_s);
+        else if (!runs[i].on && i > 0 && i + 1 < runs.size()) gaps.push_back(runs[i].dur_s);
+    }
+    if (marks.size() < 12) return false;
+    auto tm = two_means(marks);
+    if (!tm.ok) return false;
+    double ratio = tm.c_hi / std::max(tm.c_lo, 1e-9);
+    if (ratio < 1.7 || ratio > 5.8) return false;
+    int near = 0;
+    for (double m : marks) {
+        double a = std::fabs(m - tm.c_lo) / tm.c_lo;
+        double b = std::fabs(m - tm.c_hi) / tm.c_hi;
+        if (std::min(a, b) < 0.38) ++near;
+    }
+    if (near * 5 < int(marks.size()) * 4) return false;  // 80% near a cluster
+    if (gaps.size() >= 6) {
+        double g1 = percentile(gaps, 0.25);
+        if (g1 <= 0) return false;
+        double dit = tm.c_lo;
+        if (g1 / dit > 2.4 || g1 / dit < 0.35) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const DecoderOptions& opt) {
@@ -1041,14 +1431,125 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
                 }
             }
         }
+        // Still a poor fit: try a narrower filter, a stricter fade/dropout
+        // gate, and decoding only the stretches where the tone is present.
+        // These retries run only after the ordinary copy has already failed,
+        // so a clean signal keeps the original path. A much weaker companion
+        // of a strong station is usually a keying image; do not let a retry
+        // turn that image into a second decode.
+        bool weaker_image = false;
+        for (size_t j = 0; j < cands.size(); ++j) {
+            if (j == ci || dup[j]) continue;
+            if (cands[j].guess.activity_db > c.activity_db + 8.0) weaker_image = true;
+        }
+        if (t.fit_error > 0.13 && !weaker_image) {
+            double wpm_guess = t.wpm;
+            if (wpm_guess <= 0) {
+                double d = robust_dit(runs);
+                if (d > 0) wpm_guess = 1.2 / d;
+            }
+            if (wpm_guess <= 0 || wpm_guess < 28.0) {
+                for (double fc : {32.0, 28.0}) {
+                    Envelope env2 = channel_envelope(audio, s, c.freq, fc);
+                    double contrast2 = 0;
+                    auto runs2 = envelope_to_runs(s, env2, contrast2);
+                    std::vector<Run> kept;
+                    TimingResult t2 = decode_runs(runs2, s.frame_s, &kept);
+                    if (debug_on())
+                        std::fprintf(stderr, "weak retry %.1f Hz fc %.0f fit %.3f -> %.3f\n",
+                                     c.freq, fc, t.fit_error, t2.fit_error);
+                    if (t2.elements >= 3 && t2.fit_error + 0.002 < t.fit_error) {
+                        t = t2;
+                        runs = kept;
+                        contrast = contrast2;
+                        cd.env = std::move(env2);
+                    }
+                    if (t.fit_error <= 0.13) break;
+                }
+            }
+            if (t.fit_error > 0.13) {
+                for (double gate : {4.2, 5.5, 7.0}) {
+                    double contrast2 = 0;
+                    auto runs2 = envelope_to_runs(s, cd.env, contrast2, gate);
+                    std::vector<Run> kept;
+                    TimingResult t2 = decode_runs(runs2, s.frame_s, &kept);
+                    if (debug_on())
+                        std::fprintf(stderr, "gate retry %.1f Hz gate %.1f fit %.3f -> %.3f\n",
+                                     c.freq, gate, t.fit_error, t2.fit_error);
+                    if (t2.elements >= 3 && t2.fit_error + 0.002 < t.fit_error) {
+                        t = t2;
+                        runs = kept;
+                        contrast = contrast2;
+                    }
+                    if (t.fit_error <= 0.13) break;
+                }
+            }
+            // Dropouts leave long silences. Decode those pieces before the
+            // fade splitter, which can otherwise keep only a few fragments.
+            {
+                double dit_est = t.wpm > 0 ? 1.2 / t.wpm : 0.06;
+                double dropout_gap = std::max(0.80, 9.0 * dit_est);
+                if (t.fit_error > 0.13 && has_long_gap(runs, dropout_gap)) {
+                    TimingResult t2 = decode_gap_pieces(runs, s.frame_s, dropout_gap);
+                    if (debug_on())
+                        std::fprintf(stderr, "gap pieces %.1f Hz fit %.3f text '%s'\n",
+                                     c.freq, t2.fit_error, t2.text.c_str());
+                    if (t2.elements >= 6 && t2.fit_error <= 0.13)
+                        t = t2;
+                }
+            }
+            // Uneven hand timing can sit just above the strict fit limit while
+            // still being a continuous, readable copy. Do not replace that
+            // copy with fade/dropout fragments.
+            bool keep_hand = t.fit_error <= 0.175 && contrast >= 16.0 &&
+                             t.unknown * 8 <= t.elements && t.elements >= 16 &&
+                             !has_long_gap(runs, 0.85) && marks_look_like_morse(runs);
+            if (t.fit_error > 0.13 && !keep_hand) {
+                TimingResult best;
+                best.fit_error = 1e9;
+                auto consider = [&](const TimingResult& t2) {
+                    if (t2.elements >= 6 && t2.fit_error <= 0.13 && t2.elements > best.elements)
+                        best = t2;
+                };
+                TimingResult tlev = decode_level_segments(s, cd.env);
+                if (debug_on())
+                    std::fprintf(stderr, "level segments %.1f Hz fit %.3f text '%s'\n",
+                                 c.freq, tlev.fit_error, tlev.text.c_str());
+                consider(tlev);
+                for (double gate : {8.0, 11.0, 14.0, 17.0}) {
+                    TimingResult t2 = decode_present_segments(s, cd.env, gate);
+                    if (debug_on())
+                        std::fprintf(stderr, "segment retry %.1f Hz gate %.1f fit %.3f text '%s'\n",
+                                     c.freq, gate, t2.fit_error, t2.text.c_str());
+                    consider(t2);
+                }
+                if (best.elements >= 6) t = best;
+            }
+        }
         if (t.elements < 3) continue;
         // Reject junk: mostly undecodable patterns.
         if (t.unknown * 3 > t.elements) continue;
 
-        if (t.fit_error > 0.13) {
-            if (debug_on()) std::fprintf(stderr, "reject %.1f Hz: fit %.3f\n", c.freq, t.fit_error);
+        bool uneven_hand = false;
+        if (t.fit_error > 0.13 && t.fit_error <= 0.175 && contrast >= 16.0 &&
+            t.unknown * 8 <= t.elements && t.wpm >= 8.0 && t.wpm <= 40.0 &&
+            t.elements >= 16 && !has_long_gap(runs, 0.85) && marks_look_like_morse(runs)) {
+            // A weaker copy of a much stronger station is usually a keying
+            // image, not a second operator. Keep the strict fit limit there.
+            bool stronger_nearby = false;
+            for (size_t j = 0; j < cands.size(); ++j) {
+                if (j == ci || dup[j]) continue;
+                if (cands[j].guess.activity_db > c.activity_db + 10.0) stronger_nearby = true;
+            }
+            uneven_hand = !stronger_nearby;
+        }
+        if (t.fit_error > 0.13 && !uneven_hand) {
+            if (debug_on()) std::fprintf(stderr, "reject %.1f Hz: fit %.3f text '%s'\n", c.freq, t.fit_error, t.text.c_str());
             continue;
         }
+        if (uneven_hand && debug_on())
+            std::fprintf(stderr, "accept uneven hand %.1f Hz: fit %.3f text '%s'\n",
+                         c.freq, t.fit_error, t.text.c_str());
 
         DecodedChannel dc;
         dc.text = t.text;

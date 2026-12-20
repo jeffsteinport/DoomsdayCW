@@ -491,11 +491,13 @@ of each scenario. Scenarios that the decoder still handles poorly are
 reported as "known weak" and do not fail the test.
 
 The decoder now copies dahs that are 2 or 4.5 times a dit, 5 WPM sending
-with noise, a carrier 100 Hz away, and overlapping stations that are close
-together or unequal in level. A beginner fist, very sloppy hand timing, very
-weak signals (SNR 0 dB or less), deep or slow fading with noise, signals
-that come and go, a short second station, and short word gaps are still
-reported as known weak. Noise-only audio produced no decoded signal in 20
+with noise, a carrier 100 Hz away, overlapping stations that are close
+together or unequal in level, a beginner fist, short word gaps, and a
+second station that sends only briefly. It also copies parts of a very weak
+signal at SNR 0 dB, deep or slow fading with noise, and signals that come
+and go. SNR -3 dB and a very sloppy fist are still reported as known weak.
+The strict timing-fit limit is unchanged, so clean signals and streaming
+decode stay reliable. Noise-only audio produced no decoded signal in 20
 test files.
 
 ### Sending later

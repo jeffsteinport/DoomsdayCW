@@ -23,11 +23,8 @@
 //
 // Scenarios marked "required" must reach their minimum accuracy, so a change
 // that makes them worse fails the test.
-// The current decoder rejects uneven hand-sent timing (a beginner fist,
-// short or long dahs), so those scenarios are reported as known weak too.
-// Scenarios marked "known weak" are
-// measured and reported but do not fail the test: they record where the
-// decoder still struggles.
+// Scenarios marked "known weak" are measured and reported but do not fail
+// the test: they record where the decoder still struggles.
 //
 // Exit status is non-zero if a required scenario fails.
 #include "decoder.hpp"
