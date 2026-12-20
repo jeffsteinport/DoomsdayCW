@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DoomsdayCW
+Comment=Offline CW (Morse code) station for ham radio
+Exec=doomsdaycw station --demo
+Icon=doomsdaycw
+Terminal=true
+Categories=HamRadio;AudioVideo;Audio;

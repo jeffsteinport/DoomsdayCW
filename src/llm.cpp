@@ -30,6 +30,9 @@
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 #ifdef DCW_WITH_LLAMA
 #include "llama.h"
@@ -67,6 +70,23 @@ std::string LlmWorker::find_model(const std::string& explicit_path) {
         if (!p.empty() && fs::exists(p, ec)) return p;
     }
     std::vector<fs::path> dirs = {"models", "../models"};
+    if (const char* appdir = std::getenv("APPDIR")) {
+        dirs.push_back(fs::path(appdir) / "usr/share/doomsdaycw/models");
+        dirs.push_back(fs::path(appdir) / "models");
+    }
+#ifdef __linux__
+    {
+        char buf[4096];
+        ssize_t n = ::readlink("/proc/self/exe", buf, sizeof buf - 1);
+        if (n > 0) {
+            buf[n] = '\0';
+            fs::path exe_dir = fs::path(buf).parent_path();
+            dirs.push_back(exe_dir / "models");
+            dirs.push_back(exe_dir / "../models");
+            dirs.push_back(exe_dir / "../share/doomsdaycw/models");
+        }
+    }
+#endif
     if (const char* home = std::getenv("HOME")) {
         dirs.push_back(fs::path(home) / ".local/share/doomsdaycw/models");
     }

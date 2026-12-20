@@ -1,0 +1,14 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: DoomsdayCW
+Source: https://github.com/jeffsteinport/DoomsdayCW
+
+Files: *
+Copyright: 2026 Jeff Steinport
+License: GPL-3
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License version 3 as
+ published by the Free Software Foundation.
+ .
+ On Debian systems, the complete text of the GNU General Public
+ License version 3 can be found in /usr/share/common-licenses/GPL-3,
+ and a copy is included in /usr/share/doc/doomsdaycw/LICENSE.

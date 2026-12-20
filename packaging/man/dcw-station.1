@@ -1,0 +1,78 @@
+.TH DCW-STATION 1 "December 2026" "DoomsdayCW 0.5.0" "DoomsdayCW"
+.SH NAME
+dcw-station \- live CW decoder, log, and local web interface
+.SH SYNOPSIS
+.B dcw-station
+.RI [ source ]
+.RI [ options ]
+.SH DESCRIPTION
+.B dcw-station
+decodes CW as audio arrives and serves a local web page on port 8073.
+Open
+.B http://localhost:8073/
+on the computer, or
+.BI http:// <computer's LAN address> :8073/
+from a phone on the same network.
+.PP
+The raw decoded CW is always shown. A plain-English reading is made from a
+fixed abbreviation table and does not need a language model. An optional
+local model file can add a separate cleanup line.
+.PP
+Sending is off unless the program is started with
+.BR \-\-enable\-tx .
+The hard transmit lockout refuses every send while it is on.
+.SH SOURCES
+Pick one:
+.TP
+.BI \-\-wav " FILE"
+Play a WAV file back in real time and decode it live.
+.TP
+.BI \-\-alsa " [DEVICE]"
+Capture from an ALSA device (default "default").
+.TP
+.B \-\-demo
+Generate synthetic CW continuously. No radio is needed.
+.TP
+.B \-\-sim-band
+Simulated 20 m CW band; tones follow the radio dial.
+.SH OPTIONS
+.TP
+.BI \-\-port " N"
+Web UI port (default 8073).
+.TP
+.BI \-\-bind " ADDR"
+Bind address (default 0.0.0.0).
+.TP
+.BI \-\-db " FILE"
+SQLite log (default doomsdaycw.sqlite).
+.TP
+.BI \-\-model " FILE"
+GGUF model file. Optional.
+.TP
+.B \-\-no-llm
+Do not use a language model.
+.TP
+.BI \-\-config " FILE"
+Station config (default ~/.config/doomsdaycw/config).
+.TP
+.B \-\-enable-tx
+Allow sending. Off by default.
+.TP
+.B \-\-tx-lockout
+Hard transmit lockout: nothing is sent even with \-\-enable\-tx.
+.TP
+.BR \-h , " \-\-help"
+Show help.
+.SH EXAMPLES
+.nf
+dcw-station --demo
+dcw-station --alsa default
+.fi
+.SH SEE ALSO
+.BR dcw-gen (1),
+.BR dcw-decode (1),
+.BR dcw-rig (1)
+.PP
+Project: https://github.com/jeffsteinport/DoomsdayCW
+.SH LICENSE
+GNU General Public License, version 3.

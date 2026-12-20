@@ -1,0 +1,35 @@
+.TH DCW-DECODE 1 "December 2026" "DoomsdayCW 0.5.0" "DoomsdayCW"
+.SH NAME
+dcw-decode \- multi-channel, adaptive-speed CW decoder for WAV files
+.SH SYNOPSIS
+.B dcw-decode
+.I FILE.wav
+.RI [ options ]
+.SH DESCRIPTION
+.B dcw-decode
+reads a WAV file and prints the raw decoded text for every CW signal found
+in the passband. Nothing is rewritten or corrected.
+.SH OPTIONS
+.TP
+.BI \-\-min-freq " HZ"
+Lowest tone to search for (default 200).
+.TP
+.BI \-\-max-freq " HZ"
+Highest tone to search for (default 3000).
+.TP
+.BI \-\-max-channels " N"
+Maximum simultaneous signals (default 6).
+.TP
+.B \-\-speed-track
+Also print speed-tracked segments.
+.TP
+.BR \-h , " \-\-help"
+Show help.
+.SH SEE ALSO
+.BR dcw-gen (1),
+.BR dcw-station (1),
+.BR dcw-rig (1)
+.PP
+Project: https://github.com/jeffsteinport/DoomsdayCW
+.SH LICENSE
+GNU General Public License, version 3.

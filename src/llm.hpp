@@ -71,6 +71,7 @@ public:
     static bool compiled_in();
 
     /// Resolve the model path: explicit path, $DCW_MODEL, ./models/*.gguf,
+    /// a models directory next to the program or in an AppImage,
     /// ~/.local/share/doomsdaycw/models/*.gguf, /usr/local/share/doomsdaycw/models,
     /// /usr/share/doomsdaycw/models. Empty if none found.
     static std::string find_model(const std::string& explicit_path);

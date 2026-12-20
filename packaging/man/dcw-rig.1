@@ -1,0 +1,46 @@
+.TH DCW-RIG 1 "December 2026" "DoomsdayCW 0.5.0" "DoomsdayCW"
+.SH NAME
+dcw-rig \- radio control and keyboard CW sending
+.SH SYNOPSIS
+.B dcw-rig cat
+.RI [ rig options ]
+.RI [ actions ]
+.br
+.B dcw-rig models
+.RI [ FILTER ]
+.br
+.B dcw-rig preview
+.RI [ options ]
+.I TEXT...
+.br
+.B dcw-rig send
+.RI [ options ]
+.I TEXT...
+.br
+.B dcw-rig replies
+.RI [ options ]
+.I HEARD...
+.br
+.B dcw-rig config
+.RI [ options ]
+.SH DESCRIPTION
+.B dcw-rig
+controls a radio through Hamlib, turns typed English into CW abbreviations,
+and can key a serial DTR or RTS line.
+.PP
+Sending is off by default. Only
+.B \-\-enable\-tx
+lets
+.B send
+drive the keying line or lets
+.B cat \-\-set\-ptt on
+switch the radio to transmit. The hard transmit lockout still refuses
+sending while it is on.
+.SH SEE ALSO
+.BR dcw-station (1),
+.BR dcw-gen (1),
+.BR dcw-decode (1)
+.PP
+Project: https://github.com/jeffsteinport/DoomsdayCW
+.SH LICENSE
+GNU General Public License, version 3.

@@ -1,0 +1,35 @@
+# Example systemd service for unattended listening.
+# This unit does not enable sending. Do not add --enable-tx unless you
+# intend to transmit. The hard transmit lockout stays available and is
+# turned on here so a later edit cannot start sending by accident.
+#
+# Install (does not start sending):
+#   sudo useradd --system --home /var/lib/doomsdaycw --create-home \
+#       --groups audio,dialout --shell /usr/sbin/nologin doomsdaycw
+#   sudo cp /usr/share/doc/doomsdaycw/doomsdaycw.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now doomsdaycw
+#
+# Then open http://<this computer>:8073/
+#
+# Sending stays off. To allow sending later you would have to edit this
+# file, add --enable-tx, and turn the lockout off. Do not do that for
+# unattended listening.
+
+[Unit]
+Description=DoomsdayCW unattended CW listening
+After=network.target sound.target
+
+[Service]
+Type=simple
+User=doomsdaycw
+Group=doomsdaycw
+SupplementaryGroups=audio dialout
+WorkingDirectory=/var/lib/doomsdaycw
+ExecStart=/usr/bin/dcw-station --alsa default --tx-lockout --db /var/lib/doomsdaycw/doomsdaycw.sqlite --audio-dir /var/lib/doomsdaycw/audio --bind 0.0.0.0 --port 8073
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

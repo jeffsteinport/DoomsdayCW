@@ -1,0 +1,120 @@
+#!/bin/sh
+# DoomsdayCW AppImage launcher.
+# Runs dcw-gen, dcw-decode, dcw-station or dcw-rig depending on the name the
+# AppImage was invoked as, or on the first argument.
+HERE=$(dirname "$(readlink -f "$0")")
+BIN="$HERE/usr/bin"
+name=$(basename "$0")
+if [ -n "$APPIMAGE" ]; then
+  name=$(basename "$APPIMAGE")
+fi
+if [ -n "$ARGV0" ]; then
+  name=$(basename "$ARGV0")
+fi
+
+# Optional model files can sit next to the AppImage or inside it.
+if [ -z "$DCW_MODEL" ] && [ -n "$APPIMAGE" ]; then
+  appdir=$(dirname "$(readlink -f "$APPIMAGE")")
+  if [ -d "$appdir/models" ]; then
+    for f in "$appdir/models"/*.gguf; do
+      if [ -f "$f" ]; then
+        DCW_MODEL=$f
+        export DCW_MODEL
+        break
+      fi
+    done
+  fi
+fi
+if [ -z "$LD_LIBRARY_PATH" ]; then
+  LD_LIBRARY_PATH="$HERE/usr/lib"
+else
+  LD_LIBRARY_PATH="$HERE/usr/lib:$LD_LIBRARY_PATH"
+fi
+export LD_LIBRARY_PATH
+if [ -d "$HERE/usr/share/alsa" ]; then
+  ALSA_CONFIG_DIR="$HERE/usr/share/alsa"
+  export ALSA_CONFIG_DIR
+fi
+
+run_tool() {
+  tool=$1
+  shift
+  exec "$BIN/$tool" "$@"
+}
+
+usage() {
+  cat <<EOF
+DoomsdayCW 0.5.0 - offline CW (Morse code) station for ham radio
+
+This AppImage contains dcw-gen, dcw-decode, dcw-station and dcw-rig.
+Sending is off unless you start a program with --enable-tx.
+
+Usage:
+  $name station [dcw-station options]   live decoder and web page
+  $name rig     [dcw-rig options]       radio control and keyboard sending
+  $name gen     [dcw-gen options]       synthetic CW generator
+  $name decode  [dcw-decode options]    decode a WAV file
+  $name --help-station                  show dcw-station help
+  $name --help-rig                      show dcw-rig help
+  $name --help-gen                      show dcw-gen help
+  $name --help-decode                   show dcw-decode help
+  $name --extract-tools DIR             copy the four programs into DIR
+  $name --appimage-help                 show this help
+
+Start the station with the built-in demo (no radio needed):
+  $name station --demo
+
+Then open http://localhost:8073/ in a browser.
+
+You can also make links named dcw-station, dcw-rig, dcw-gen or dcw-decode
+that point to this AppImage; running a link then starts that tool directly.
+
+License: GNU General Public License, version 3 (see usr/share/doc/doomsdaycw/LICENSE inside the AppImage).
+Project: https://github.com/jeffsteinport/DoomsdayCW
+EOF
+}
+
+case "$name" in
+  dcw-gen|dcw-gen.AppImage) run_tool dcw-gen "$@" ;;
+  dcw-decode|dcw-decode.AppImage) run_tool dcw-decode "$@" ;;
+  dcw-station|dcw-station.AppImage) run_tool dcw-station "$@" ;;
+  dcw-rig|dcw-rig.AppImage) run_tool dcw-rig "$@" ;;
+esac
+
+if [ $# -eq 0 ]; then
+  usage
+  exit 0
+fi
+
+case "$1" in
+  gen) shift; run_tool dcw-gen "$@" ;;
+  decode) shift; run_tool dcw-decode "$@" ;;
+  station) shift; run_tool dcw-station "$@" ;;
+  rig) shift; run_tool dcw-rig "$@" ;;
+  --help-gen) run_tool dcw-gen --help ;;
+  --help-decode) run_tool dcw-decode --help ;;
+  --help-station) run_tool dcw-station --help ;;
+  --help-rig) run_tool dcw-rig --help ;;
+  --extract-tools)
+    dest=${2:-}
+    if [ -z "$dest" ]; then
+      echo "usage: $name --extract-tools DIR" >&2
+      exit 2
+    fi
+    mkdir -p "$dest"
+    cp "$BIN/dcw-gen" "$BIN/dcw-decode" "$BIN/dcw-station" "$BIN/dcw-rig" "$dest/"
+    echo "copied dcw-gen, dcw-decode, dcw-station and dcw-rig to $dest"
+    exit 0
+    ;;
+  -h|--help|--appimage-help) usage; exit 0 ;;
+esac
+
+# Unknown first argument: if it looks like a station option, start the station.
+case "$1" in
+  --wav|--alsa|--demo|--sim-band|--port|--bind|--db|--model|--no-llm|--config|--tx-lockout)
+    run_tool dcw-station "$@"
+    ;;
+esac
+
+usage
+exit 2

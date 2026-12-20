@@ -1,0 +1,17 @@
+Optional local language model
+=============================
+
+DoomsdayCW works fully without a model file. The plain-English reading of
+decoded CW comes from a fixed abbreviation table in the program.
+
+If you have a GGUF instruct model, put it in this directory. The station
+looks here, and also in:
+
+  ./models
+  ~/.local/share/doomsdaycw/models
+  /usr/local/share/doomsdaycw/models
+  /usr/share/doomsdaycw/models
+
+The model used for testing was Qwen2.5-0.5B-Instruct, 4-bit quantized
+(qwen2.5-0.5b-instruct-q4_k_m.gguf, about 490 MB, Apache License 2.0).
+The model file is not part of DoomsdayCW and is not required.

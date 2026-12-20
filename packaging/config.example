@@ -1,0 +1,17 @@
+# Example station settings for DoomsdayCW.
+# Copy to ~/.config/doomsdaycw/config and edit.
+# One setting per line. Lines starting with # are comments.
+
+# callsign = K2ABC
+# name = Jeff
+# qth = Grand Rapids
+# wpm = 18
+# timezone = America/Detroit
+# rig_model = 1042
+# rig_device = /dev/ttyUSB0
+# rig_baud = 38400
+# key_device = /dev/ttyUSB1
+# key_line = dtr
+
+# Keep the station from sending. Turning this on never turns sending on.
+# tx_lockout = yes

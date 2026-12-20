@@ -1,0 +1,83 @@
+.TH DCW-GEN 1 "December 2026" "DoomsdayCW 0.5.0" "DoomsdayCW"
+.SH NAME
+dcw-gen \- synthetic Morse code (CW) audio generator
+.SH SYNOPSIS
+.B dcw-gen
+.B \-o
+.I OUT.wav
+.RI [ options ]
+.SH DESCRIPTION
+.B dcw-gen
+is part of DoomsdayCW. It writes a WAV file of synthetic CW audio, optionally
+with noise, fading, interference and additional stations in the passband.
+.SH OPTIONS
+.SS Signal options (apply to the main signal)
+.TP
+.BR \-o , " \-\-output " OUT.wav
+Output WAV file.
+.TP
+.BR \-t , " \-\-text " TEXT
+Message to send (default "CQ CQ DE TEST").
+.TP
+.BR \-w , " \-\-wpm " WPM
+Sending speed (default 20).
+.TP
+.BI \-\-tone " HZ"
+Audio tone frequency (default 600).
+.TP
+.BI \-\-amp " A"
+Peak amplitude 0..1 (default 0.5).
+.TP
+.BI \-\-rise " MS"
+Keying edge rise/fall time (default 5).
+.TP
+.BI \-\-start " S"
+Silence before the signal starts, in seconds (default 0.5).
+.TP
+.BI \-\-speed-change " C:WPM"
+Change speed from character index C (repeatable).
+.SS Channel and band conditions
+.TP
+.BR \-r , " \-\-rate " HZ
+Sample rate (default 8000).
+.TP
+.BI \-\-snr " DB"
+Signal+noise to noise ratio in 500 Hz (default: no noise).
+.TP
+.BI \-\-noise-band " LO:HI"
+Band-limit the noise to LO..HI Hz (default: white).
+.TP
+.BI \-\-qsb " DEPTH"
+Fading depth 0..1 (default 0).
+.TP
+.BI \-\-qsb-period " S"
+Fading cycle length in seconds (default 3).
+.TP
+.BI \-\-qrm-carrier " HZ[:AMP]"
+Add a steady interfering carrier (default amplitude 0.3).
+.TP
+.BI \-\-qrm-crashes " N"
+Add about N random static crashes per minute.
+.TP
+.BI \-\-seed " N"
+Random seed (default 1).
+.SS Extra signals (repeatable)
+.TP
+.BI \-\-add " TEXT@TONE[:WPM[:AMP]]"
+Add a second station in the passband, e.g. \-\-add "TEST DE K2XYZ K@1100:18".
+.TP
+.BR \-h , " \-\-help"
+Show help.
+.SH EXAMPLES
+.nf
+dcw-gen -o sample.wav -t "CQ CQ DE W1AW K" -w 15 --tone 650 --snr 6 --qsb 0.5
+dcw-decode sample.wav
+.fi
+.SH SEE ALSO
+.BR dcw-decode (1),
+.BR dcw-station (1),
+.BR dcw-rig (1)
+.PP
+Project: https://github.com/jeffsteinport/DoomsdayCW
+.SH LICENSE
+GNU General Public License, version 3.

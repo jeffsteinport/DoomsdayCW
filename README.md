@@ -10,6 +10,127 @@ Decoded CW is always shown as received. A small local language model can clean u
 
 Store-and-forward relay is part of the design, with a hard transmit lockout so the station can be kept from sending.
 
+## Install on Debian or Raspberry Pi OS
+
+These packages are for 64-bit Debian 13 and 64-bit Raspberry Pi OS (the
+Raspberry Pi 4 and 5). Pick the file that matches the computer:
+
+- a PC or mini PC that says x86_64 or amd64
+- a Raspberry Pi or other ARM computer that says aarch64 or arm64
+
+Sending stays off after install. Nothing is transmitted unless you later
+start a program with `--enable-tx`. The hard transmit lockout still
+refuses every send while it is on.
+
+The local language model file is optional. The station works without it.
+Decoded CW is shown as received, and the plain-English reading comes from
+the fixed abbreviation table.
+
+### Install from a .deb file (computer can use the internet)
+
+Copy the `.deb` onto the computer. Then, in a terminal, go to the folder
+that contains it and run one of these:
+
+```sh
+sudo apt install ./doomsdaycw_0.5.0_amd64.deb
+```
+
+```sh
+sudo apt install ./doomsdaycw_0.5.0_arm64.deb
+```
+
+`apt` will also fetch the runtime libraries the program needs, if they
+are not already installed.
+
+### Install from the offline bundle (no internet)
+
+Use this when the computer cannot reach the internet. Copy the matching
+tarball onto that computer, for example with a USB stick.
+
+On a PC:
+
+```sh
+tar -xzf doomsdaycw-0.5.0-offline-amd64.tar.gz
+cd doomsdaycw-0.5.0-offline-amd64
+sudo ./install.sh
+```
+
+On a Raspberry Pi or other ARM64 computer:
+
+```sh
+tar -xzf doomsdaycw-0.5.0-offline-arm64.tar.gz
+cd doomsdaycw-0.5.0-offline-arm64
+sudo ./install.sh
+```
+
+The script installs DoomsdayCW and the runtime library packages that are
+inside the bundle. It does not use the internet. If a model file was
+included, the script copies it to `/usr/share/doomsdaycw/models/`. If no
+model file is included, the station still runs.
+
+### Install from an AppImage
+
+An AppImage is a single file. It does not need `apt`. Copy it onto the
+computer, then:
+
+```sh
+chmod +x doomsdaycw-0.5.0-x86_64.AppImage
+./doomsdaycw-0.5.0-x86_64.AppImage --appimage-help
+```
+
+On ARM64 use `doomsdaycw-0.5.0-aarch64.AppImage` instead.
+
+If the AppImage will not start, the computer may be missing FUSE. Run it
+like this instead:
+
+```sh
+./doomsdaycw-0.5.0-x86_64.AppImage --appimage-extract-and-run --appimage-help
+```
+
+### Start dcw-station and open the web page
+
+After a `.deb` or offline-bundle install, start the built-in demo. No
+radio is needed:
+
+```sh
+dcw-station --demo
+```
+
+Leave that terminal open. On the same computer, open a browser and go to:
+
+```
+http://localhost:8073/
+```
+
+From a phone or tablet on the same local network, open:
+
+```
+http://<this computer's address>:8073/
+```
+
+To listen to a radio's USB audio later:
+
+```sh
+dcw-station --alsa default
+```
+
+With an AppImage, start the same demo like this:
+
+```sh
+./doomsdaycw-0.5.0-x86_64.AppImage station --demo
+```
+
+Then open `http://localhost:8073/` the same way.
+
+To stop the station, go back to the terminal and press Ctrl+C.
+
+An example systemd service for unattended listening is installed as
+`/usr/share/doc/doomsdaycw/doomsdaycw.service`. It is not enabled by
+install. It listens only. It does not pass `--enable-tx`, and it turns
+the hard transmit lockout on.
+
+How to rebuild the packages is in `packaging/README.md`.
+
 ## Phase 1
 
 Offline Linux CW (Morse code) appliance for ham radio. Phase 1 provides a
@@ -49,7 +170,7 @@ ctest --test-dir build --output-on-failure
 ./build/dcw-tests --wav-dir samples
 ```
 
-Optional install: `sudo cmake --install build` (installs `dcw-gen` and `dcw-decode` to `/usr/local/bin`).
+Optional install: `sudo cmake --install build` (installs the programs that were built to `/usr/local/bin`).
 
 ## Generate a sample
 
@@ -188,6 +309,8 @@ No model is included in the repository. Put a GGUF instruct model in
 `models/` next to where you start `dcw-station`, or pass `--model FILE`, or set
 `DCW_MODEL`. The program also looks in `~/.local/share/doomsdaycw/models/`,
 `/usr/local/share/doomsdaycw/models/` and `/usr/share/doomsdaycw/models/`.
+A packaged install looks in those same system directories. The station
+still runs if no model file is found.
 
 The model used for testing was Qwen2.5-0.5B-Instruct, 4-bit quantized
 (`qwen2.5-0.5b-instruct-q4_k_m.gguf`, about 490 MB, Apache License 2.0). On the
@@ -547,6 +670,7 @@ src/stationid.*   Phase 3 station identification planning
 src/txgate.*      Phase 3 sending enable gate
 src/tz.*          Phase 3 time zone display
 tests/            automated accuracy, streaming and storage tests
+packaging/        scripts that build the .deb, AppImage and offline bundle
 ```
 
 See `docs/DESIGN.md` for a short description of how the decoder works.

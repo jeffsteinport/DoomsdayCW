@@ -23,3 +23,10 @@ compile_commands.json
 # Local language model files (not stored in the repository)
 models/
 *.gguf
+
+# Packaging output (rebuilt by packaging/build.sh)
+/dist/
+/packaging/out/
+*.AppImage
+*.deb
+*.AppImage.zsync

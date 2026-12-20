@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(DoomsdayCW VERSION 0.3.0 DESCRIPTION "Offline CW appliance for ham radio" LANGUAGES CXX)
+project(DoomsdayCW VERSION 0.5.0 DESCRIPTION "Offline CW appliance for ham radio" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,6 +8,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
+
+include(GNUInstallDirs)
+
+# Packaging builds set this so a missing library is an error, not a silent
+# fallback to a smaller program set.
+option(DCW_FULL_BUILD "Require SQLite, ALSA, Hamlib and llama.cpp" OFF)
 
 find_package(Threads REQUIRED)
 
@@ -194,8 +200,31 @@ if(BUILD_TESTING)
   add_test(NAME tune_mapping COMMAND dcw-tune-tests)
 endif()
 
-install(TARGETS dcw-gen dcw-decode RUNTIME DESTINATION bin)
-if(TARGET dcw-station)
-  install(TARGETS dcw-station RUNTIME DESTINATION bin)
+if(DCW_FULL_BUILD)
+  if(NOT TARGET dcw-station)
+    message(FATAL_ERROR "DCW_FULL_BUILD requires SQLite so dcw-station can be built")
+  endif()
+  if(NOT DCW_HAVE_LLAMA)
+    message(FATAL_ERROR "DCW_FULL_BUILD requires llama.cpp (set DCW_LLAMA_DIR)")
+  endif()
+  if(NOT DCW_HAVE_HAMLIB)
+    message(FATAL_ERROR "DCW_FULL_BUILD requires Hamlib")
+  endif()
+  if(NOT (DCW_ALSA AND ALSA_INCLUDE_DIR AND ALSA_LIBRARY))
+    message(FATAL_ERROR "DCW_FULL_BUILD requires ALSA development files")
+  endif()
 endif()
-install(TARGETS dcw-rig RUNTIME DESTINATION bin)
+
+install(TARGETS dcw-gen dcw-decode RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(TARGET dcw-station)
+  install(TARGETS dcw-station RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+install(TARGETS dcw-rig RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES LICENSE README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES docs/DESIGN.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES packaging/config.example DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES packaging/doomsdaycw.service DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES packaging/man/dcw-gen.1 packaging/man/dcw-decode.1
+              packaging/man/dcw-station.1 packaging/man/dcw-rig.1
+        DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
+install(DIRECTORY DESTINATION ${CMAKE_INSTALL_DATADIR}/doomsdaycw/models)

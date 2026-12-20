@@ -1,0 +1,7 @@
+doomsdaycw (0.5.0) unstable; urgency=medium
+
+  * Phase 5: packages for the current station, including dcw-station with
+    the embedded web UI, and dcw-rig.
+  * Offline install bundle for Debian machines without internet.
+
+ -- Jeff Steinport <jeffsteinport@users.noreply.github.com>  Sun, 20 Dec 2026 16:00:00 -0500
