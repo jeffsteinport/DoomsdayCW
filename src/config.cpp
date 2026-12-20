@@ -86,6 +86,17 @@ StationConfig load_config(const std::string& path) {
             c.rig_device = val;
         } else if (key == "rig_baud") {
             c.rig_baud = std::atoi(val.c_str());
+        } else if (key == "key_device" || key == "key_port") {
+            c.key_device = val;
+        } else if (key == "key_line") {
+            std::string v = val;
+            for (auto& ch : v) ch = char(std::tolower((unsigned char)ch));
+            if (v == "dtr" || v == "rts") c.key_line = v;
+            else c.warnings.push_back("line " + std::to_string(n) + ": key_line must be dtr or rts");
+        } else if (key == "invert_key") {
+            std::string v = val;
+            for (auto& ch : v) ch = char(std::tolower((unsigned char)ch));
+            c.invert_key = (v == "1" || v == "yes" || v == "true" || v == "on");
         } else if (key == "timezone" || key == "tz" || key == "time_zone") {
             c.timezone = val;
         } else if (key == "wpm" || key == "speed") {

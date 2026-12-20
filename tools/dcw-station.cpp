@@ -21,7 +21,10 @@
 // (when a local model file is present) runs llama.cpp in-process to clean up
 // and translate completed bursts. The raw decoded CW is always kept and shown.
 //
-// Nothing in this program transmits or keys a radio.
+// Phase 3 adds radio control and sending. Nothing is keyed unless --enable-tx
+// is given. With it, a message prepared on the web page can be sent through
+// the DTR/RTS keyer, held while another station is sending, and identified
+// automatically with the configured call sign.
 #include "cat.hpp"
 #include "config.hpp"
 #include "detect.hpp"
@@ -59,6 +62,8 @@
 #include <deque>
 #include <iostream>
 #include <mutex>
+#include <condition_variable>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -90,6 +95,9 @@ struct Options {
     std::string rig_model, rig_device;
     int rig_baud = 0;
     std::string audio_dir;
+    std::string key_device, key_line;
+    bool invert_key = false, invert_key_set = false;
+    double id_interval = 600;
     DecoderOptions dec;
 };
 
@@ -118,14 +126,17 @@ Options:
   --rig-device PATH CAT serial port (overrides config)
   --rig-baud N      CAT serial speed (overrides config)
   --audio-dir DIR   where received burst audio is saved (default <db name>-audio)
-  --enable-tx       allow sending (off by default). The web page never keys.
+  --enable-tx       allow sending (off by default), including from the web page
+  --key-device PATH serial port whose DTR or RTS keys the radio (overrides config)
+  --key-line dtr|rts which line keys (default dtr, or config)
+  --invert-key      key when the line is low instead of high
   --exit-after      exit when the WAV file (or demo) ends and the model is idle
   --min-freq HZ     lowest tone to search for (default 200)
   --max-freq HZ     highest tone to search for (default 3000)
   -h, --help        show this help
 
 Open http://<this computer>:8073/ in a browser on the PC or on a phone on the
-same network. This program never transmits.
+same network. Nothing is keyed unless --enable-tx is given.
 )";
 }
 
@@ -378,6 +389,10 @@ int main(int argc, char** argv) {
         else if (a == "--rig-device") o.rig_device = next();
         else if (a == "--rig-baud") o.rig_baud = std::stoi(next());
         else if (a == "--audio-dir") o.audio_dir = next();
+        else if (a == "--key-device") o.key_device = next();
+        else if (a == "--key-line") o.key_line = next();
+        else if (a == "--invert-key") { o.invert_key = true; o.invert_key_set = true; }
+        else if (a == "--id-interval") o.id_interval = std::stod(next());
         else if (a == "--exit-after") o.exit_after = true;
         else if (a == "--min-freq") o.dec.min_freq_hz = std::stod(next());
         else if (a == "--max-freq") o.dec.max_freq_hz = std::stod(next());
@@ -611,6 +626,15 @@ int main(int argc, char** argv) {
     };
     // Channel busy: any tracked tone currently being keyed.
     std::atomic<bool> channel_busy{false};
+    // Listen before transmit: the channel counts as busy while a station is
+    // keying and for 3 seconds after it stops (gaps between letters and words
+    // are not a clear channel).
+    std::atomic<double> last_keyed_s{-1e9};
+    auto channel_is_busy = [&]() {
+        if (channel_busy.load()) return true;
+        double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        return now - last_keyed_s.load() < 3.0;
+    };
     std::atomic<double> last_heard_wpm{0};
 
     auto contact_json = [&](const ContactEntry& e) {
@@ -630,9 +654,87 @@ int main(int argc, char** argv) {
         return j;
     };
 
+    // ------------------------------------------------------------------
+    // Web-page sending through the DTR/RTS keyer, with listen-before-transmit
+    // and automatic identification.
+    // ------------------------------------------------------------------
+    const std::string key_device = !o.key_device.empty() ? o.key_device : stcfg.key_device;
+    std::string key_line_s = !o.key_line.empty() ? o.key_line : stcfg.key_line;
+    for (auto& ch : key_line_s) ch = char(std::tolower((unsigned char)ch));
+    const bool key_invert = o.invert_key_set ? o.invert_key : stcfg.invert_key;
+    auto steady_s = []() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+
+    struct TxJob {
+        std::string typed;
+        bool literal = false;
+        bool add_id = false;
+        int64_t log_id = 0;
+    };
+    struct Sender {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::thread th;
+        bool stop = false;
+        bool active = false;          ///< a message is being keyed now
+        std::optional<TxJob> held;    ///< next message, waiting to be keyed or for the channel to clear
+        std::string state = "idle";   ///< idle | sending | held
+        std::string current_cw;       ///< message being keyed
+        std::string last_result;      ///< result of the last send request or transmission
+        uint64_t seq = 0;             ///< changes whenever state or last_result changes
+        std::atomic<bool> abort{false};
+        std::atomic<bool> cancel_held{false};
+        IdentificationTracker ids;
+        std::unique_ptr<SerialKeyOutput> key;
+        std::string key_desc;
+    } tx;
+    tx.ids = IdentificationTracker(o.id_interval > 0 ? o.id_interval : 600.0);
+    if (txgate.enabled()) {
+        if (key_device.empty()) {
+            tx.key_desc = "no keying port configured";
+        } else if (key_line_s != "dtr" && key_line_s != "rts") {
+            tx.key_desc = "key_line must be dtr or rts";
+        } else {
+            tx.key = std::make_unique<SerialKeyOutput>(key_device, key_line_s == "rts" ? KeyLine::Rts : KeyLine::Dtr, key_invert);
+            std::string err;
+            // Opening puts both lines in the unkeyed state.
+            if (tx.key->open(err)) tx.key_desc = tx.key->describe();
+            else { tx.key_desc = "cannot use keying port: " + err; tx.key.reset(); }
+        }
+        std::printf("sending: ENABLED (--enable-tx), keyer: %s\n", tx.key_desc.c_str());
+    } else {
+        std::printf("sending: off (start with --enable-tx to allow sending)\n");
+    }
+    const bool keyer_ready = txgate.enabled() && tx.key != nullptr;
+
+    // Plan the CW for a message, adding identification when it ends the
+    // contact, when the operator asked for it, or when it is due on the
+    // 10-minute timer. caller holds tx.mu (or no sender thread runs yet).
+    auto plan_cw = [&](const std::string& typed, bool literal, bool add_id, SendPrep& p, IdPlan& id) {
+        p = prepare_send(typed, literal);
+        bool due = txgate.enabled() && tx.ids.due(steady_s());
+        id = plan_identification(p.cw, stcfg.callsign, ends_contact(p.cw), add_id || due);
+        if (due && id.id_added) {
+            char ib[96];
+            if (tx.ids.interval_s() >= 60 && std::fmod(tx.ids.interval_s(), 60.0) == 0)
+                std::snprintf(ib, sizeof ib, "%d minutes", int(tx.ids.interval_s() / 60));
+            else
+                std::snprintf(ib, sizeof ib, "%g seconds", tx.ids.interval_s());
+            id.note = "Identification DE " + stcfg.callsign + " added because " + ib +
+                      " have passed since this station last identified.";
+        }
+        if (due && stcfg.callsign.empty())
+            id.note = "Identification is due, but your call sign is not set in the config file, so none was added.";
+    };
+
     auto prep_json = [&](const std::string& typed, bool literal, bool add_id) {
         SendPrep p = prepare_send(typed, literal);
-        IdPlan id = plan_identification(p.cw, stcfg.callsign, ends_contact(p.cw), add_id);
+        IdPlan id;
+        {
+            std::lock_guard<std::mutex> lk(tx.mu);
+            plan_cw(typed, literal, add_id, p, id);
+        }
         double wpm = last_heard_wpm.load() > 0 ? last_heard_wpm.load() : stcfg.wpm;
         std::string j = "{";
         j += "\"typed\":\"" + json_escape(p.typed) + "\",";
@@ -646,8 +748,9 @@ int main(int argc, char** argv) {
         std::snprintf(b, sizeof b, "%.0f", wpm);
         j += std::string("\"wpm\":") + b + ",";
         j += "\"wpm_source\":\"" + std::string(last_heard_wpm.load() > 0 ? "matched to the other station" : "default") + "\",";
-        j += "\"channel_busy\":" + std::string(channel_busy.load() ? "true" : "false") + ",";
-        j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false");
+        j += "\"channel_busy\":" + std::string(channel_is_busy() ? "true" : "false") + ",";
+        j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
+        j += "\"keyer_ready\":" + std::string(keyer_ready ? "true" : "false");
         return j + "}";
     };
 
@@ -674,7 +777,11 @@ int main(int argc, char** argv) {
         j += "\"wpm\":" + std::to_string(int(stcfg.wpm)) + ",";
         j += "\"config_loaded\":" + std::string(stcfg.loaded ? "true" : "false") + ",";
         j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
-        j += "\"keying\":\"not connected: the web page previews messages and does not key a radio\"";
+        j += "\"keyer_ready\":" + std::string(keyer_ready ? "true" : "false") + ",";
+        j += "\"keyer\":\"" + json_escape(txgate.enabled() ? tx.key_desc : "not opened: sending is off") + "\",";
+        j += "\"keying\":\"" + json_escape(!txgate.enabled() ? "sending off: start dcw-station with --enable-tx to send from the web page"
+                                              : keyer_ready ? "web page sending is connected to the keyer"
+                                                            : "sending enabled, but no keyer: " + tx.key_desc) + "\"";
         return HttpResponse::json(j + "}");
     });
     http.route("/api/send/preview", [&](const HttpRequest& req) {
@@ -883,9 +990,13 @@ int main(int argc, char** argv) {
     http.route("/api/send/prepare", [&](const HttpRequest& req) {
         std::string typed = param(req, "text");
         bool literal = param(req, "literal") == "1";
-        SendPrep p = prepare_send(typed, literal);
-        IdPlan id = plan_identification(p.cw, stcfg.callsign, ends_contact(p.cw), param(req, "add_id") == "1");
-        bool busy = channel_busy.load();
+        SendPrep p;
+        IdPlan id;
+        {
+            std::lock_guard<std::mutex> lk(tx.mu);
+            plan_cw(typed, literal, param(req, "add_id") == "1", p, id);
+        }
+        bool busy = channel_is_busy();
         ContactEntry e;
         e.time_utc_ms = now_utc_ms();
         e.direction = "tx";
@@ -894,14 +1005,145 @@ int main(int argc, char** argv) {
         e.text = id.cw;
         e.english = prepare_send(id.cw, true).english;
         e.note = busy ? "Channel busy: another station is sending. Message held, not sent."
-                      : (txgate.enabled() ? "Prepared. Sending from the web page is not connected to a keyer."
-                                          : "Prepared. Sending is not enabled.");
+                      : (txgate.enabled() ? "Prepared, not sent." : "Prepared. Sending is not enabled.");
         store->add_contact(e);
         std::string j = prep_json(typed, literal, param(req, "add_id") == "1");
         j.pop_back();
         j += ",\"held\":" + std::string(busy ? "true" : "false") + ",\"result\":\"" + json_escape(e.note) + "\"}";
         return HttpResponse::json(j);
     });
+
+    // Send a prepared message from the web page. Only keys when --enable-tx
+    // was given and a keying port is configured and open.
+    auto tx_status_json = [&]() {
+        std::lock_guard<std::mutex> lk(tx.mu);
+        std::string j = "{";
+        j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
+        j += "\"keyer_ready\":" + std::string(keyer_ready ? "true" : "false") + ",";
+        j += "\"keyer\":\"" + json_escape(txgate.enabled() ? tx.key_desc : "not opened: sending is off") + "\",";
+        j += "\"state\":\"" + tx.state + "\",";
+        j += "\"current_cw\":\"" + json_escape(tx.current_cw) + "\",";
+        j += "\"held_text\":\"" + json_escape(tx.held && tx.state == "held" ? tx.held->typed : "") + "\",";
+        j += "\"channel_busy\":" + std::string(channel_is_busy() ? "true" : "false") + ",";
+        j += "\"last_result\":\"" + json_escape(tx.last_result) + "\",";
+        j += "\"seq\":" + std::to_string(tx.seq) + ",";
+        j += "\"in_contact\":" + std::string(tx.ids.in_contact() ? "true" : "false");
+        return j + "}";
+    };
+    http.route("/api/send/status", [&](const HttpRequest&) { return HttpResponse::json(tx_status_json()); });
+
+    http.route("/api/send", [&](const HttpRequest& req) {
+        std::string typed = param(req, "text");
+        bool literal = param(req, "literal") == "1";
+        bool add_id = param(req, "add_id") == "1";
+        SendPrep p;
+        IdPlan id;
+        {
+            std::lock_guard<std::mutex> lk(tx.mu);
+            plan_cw(typed, literal, add_id, p, id);
+        }
+        auto reply = [&](const std::string& status, const std::string& result, bool held, int code = 200) {
+            std::string j = prep_json(typed, literal, add_id);
+            j.pop_back();
+            j += ",\"status\":\"" + status + "\",\"held\":" + (held ? "true" : "false") + ",\"result\":\"" +
+                 json_escape(result) + "\"}";
+            return HttpResponse::json(j, code);
+        };
+        auto log = [&](const std::string& status, const std::string& note) {
+            ContactEntry e;
+            e.time_utc_ms = now_utc_ms();
+            e.direction = "tx";
+            e.status = status;
+            e.typed = typed;
+            e.text = id.cw;
+            e.english = prepare_send(id.cw, true).english;
+            e.note = note;
+            return store->add_contact(e);
+        };
+        if (id.cw.find_first_not_of(' ') == std::string::npos) {
+            return reply("empty", "Nothing to send: the message is empty.", false, 400);
+        }
+        if (!txgate.enabled()) {
+            std::string note = "Not sent: sending is off. Start dcw-station with --enable-tx to allow sending.";
+            log("not_sent", note);
+            {
+                std::lock_guard<std::mutex> lk(tx.mu);
+                tx.last_result = note;
+                ++tx.seq;
+            }
+            return reply("not_sent", note, false, 403);
+        }
+        if (!keyer_ready) {
+            std::string note = "Not sent: sending is enabled, but there is no keyer (" + tx.key_desc +
+                               "). Set key_device in the config or use --key-device.";
+            log("failed", note);
+            {
+                std::lock_guard<std::mutex> lk(tx.mu);
+                tx.last_result = note;
+                ++tx.seq;
+            }
+            return reply("failed", note, false, 409);
+        }
+        std::unique_lock<std::mutex> lk(tx.mu);
+        if (tx.held) {
+            lk.unlock();
+            return reply("busy", "Not accepted: another message is already held, waiting for the channel to clear.", true, 409);
+        }
+        bool busy = channel_is_busy();
+        TxJob job{typed, literal, add_id, 0};
+        bool hold = busy || tx.active;
+        if (hold) {
+            std::string note = busy ? "Held: another station is sending on the channel. The message will be sent when the channel is clear."
+                                    : "Held: another message is being sent. This one will follow.";
+            lk.unlock();
+            job.log_id = log("held", note);
+            lk.lock();
+            tx.held = job;
+            tx.state = tx.active ? "sending" : "held";
+            tx.last_result = note;
+            ++tx.seq;
+            tx.cv.notify_all();
+            lk.unlock();
+            return reply("held", note, true);
+        }
+        lk.unlock();
+        job.log_id = log("queued", "Sending.");
+        lk.lock();
+        // The sender thread keys it; it is marked active straight away so a
+        // second request cannot start another transmission.
+        tx.held = job;  // picked up immediately by the sender thread
+        tx.state = "sending";
+        tx.last_result = "Sending: " + id.cw;
+        ++tx.seq;
+        tx.cv.notify_all();
+        lk.unlock();
+        return reply("sending", "Sending: " + id.cw, false);
+    });
+    http.route("/api/send/cancel", [&](const HttpRequest&) {
+        std::unique_lock<std::mutex> lk(tx.mu);
+        if (!tx.held || tx.state != "held") {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"No held message to cancel.\"}");
+        }
+        TxJob job = *tx.held;
+        tx.held.reset();
+        tx.state = tx.active ? "sending" : "idle";
+        tx.last_result = "Held message cancelled. Nothing was sent.";
+        ++tx.seq;
+        lk.unlock();
+        ContactEntry e;
+        e.time_utc_ms = now_utc_ms();
+        e.direction = "tx";
+        e.status = "not_sent";
+        e.typed = job.typed;
+        e.note = "Held message cancelled by the operator. Not sent.";
+        store->add_contact(e);
+        return HttpResponse::json("{\"ok\":true}");
+    });
+    http.route("/api/send/abort", [&](const HttpRequest&) {
+        tx.abort = true;
+        return HttpResponse::json("{\"ok\":true}");
+    });
+
     http.route("/api/macros", [&](const HttpRequest&) {
         std::string j = "[";
         auto v = store->macros();
@@ -1004,6 +1246,98 @@ int main(int argc, char** argv) {
     }
 
     std::fflush(stdout);
+
+    // Sender thread: keys the next message when the channel is clear.
+    tx.th = std::thread([&]() {
+        std::unique_lock<std::mutex> lk(tx.mu);
+        while (true) {
+            tx.cv.wait_for(lk, std::chrono::milliseconds(200));
+            if (tx.stop || g_stop) {
+                if (tx.held && tx.state == "held") {
+                    tx.last_result = "Held message was not sent: stopping.";
+                    tx.held.reset();
+                }
+                break;
+            }
+            if (!tx.held || tx.active) continue;
+            if (channel_is_busy()) {
+                if (tx.state != "held") {
+                    tx.state = "held";
+                    tx.last_result = "Held: another station is sending on the channel. The message will be sent when the channel is clear.";
+                    ++tx.seq;
+                }
+                continue;
+            }
+            TxJob job = *tx.held;
+            tx.held.reset();
+            SendPrep p;
+            IdPlan id;
+            // Plan again now: identification may have become due while held.
+            plan_cw(job.typed, job.literal, job.add_id, p, id);
+            tx.active = true;
+            tx.state = "sending";
+            tx.current_cw = id.cw;
+            tx.last_result = "Sending: " + id.cw;
+            ++tx.seq;
+            tx.abort = false;
+            lk.unlock();
+
+            KeyerOptions kopt;
+            kopt.wpm = last_heard_wpm.load() > 0 ? last_heard_wpm.load() : stcfg.wpm;
+            std::atomic<bool> stop_flag{false};
+            // Abort when the program is stopping.
+            std::thread watcher([&]() {
+                while (!stop_flag.load()) {
+                    if (g_stop) tx.abort = true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+            });
+            KeyerResult kr = key_text(id.cw, *tx.key, txgate, kopt, &tx.abort);
+            stop_flag = true;
+            watcher.join();
+            std::string ignored;
+            tx.key->set(false, ignored);
+
+            double done = steady_s();
+            ContactEntry e;
+            e.time_utc_ms = now_utc_ms();
+            e.direction = "tx";
+            e.typed = job.typed;
+            e.text = id.cw;
+            e.english = prepare_send(id.cw, true).english;
+            std::string result;
+            if (kr.ok) {
+                e.status = "sent";
+                char b[64];
+                std::snprintf(b, sizeof b, "%.1f", kr.actual_seconds);
+                e.note = std::string("Sent by the keyer (") + b + " s at " + std::to_string(int(kopt.wpm + 0.5)) + " WPM)." +
+                         (id.note.empty() ? "" : " " + id.note);
+                result = "Sent: " + id.cw;
+            } else if (kr.aborted) {
+                e.status = "aborted";
+                e.note = "Sending aborted, key released.";
+                result = "Sending aborted, key released.";
+            } else {
+                e.status = "failed";
+                e.note = "Keying failed: " + kr.error;
+                result = e.note;
+            }
+            try { store->add_contact(e); } catch (const std::exception& ex) { std::cerr << "dcw-station: " << ex.what() << "\n"; }
+            std::printf("send: %s [%s]\n", id.cw.c_str(), e.status.c_str());
+            std::fflush(stdout);
+
+            lk.lock();
+            if (kr.ok || kr.aborted) {
+                // Count an aborted transmission as a transmission: part of it went out.
+                tx.ids.note_sent(done, contains_id(id.cw, stcfg.callsign), ends_contact(id.cw));
+            }
+            tx.active = false;
+            tx.current_cw.clear();
+            tx.state = tx.held ? "held" : "idle";
+            tx.last_result = result;
+            ++tx.seq;
+        }
+    });
 
     // Audio processing loop.
     StreamOptions sopt;
@@ -1149,6 +1483,8 @@ int main(int argc, char** argv) {
             bool busy = false;
             for (auto& l : u.live) busy = busy || l.sending;
             channel_busy = busy;
+            if (busy)
+                last_keyed_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
         std::string lj = live_to_json(u.live);
         if (lj != last_live) {
@@ -1179,6 +1515,14 @@ int main(int argc, char** argv) {
                std::chrono::steady_clock::now() - t0 < std::chrono::minutes(30))
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
+
+    {
+        std::lock_guard<std::mutex> lk(tx.mu);
+        tx.stop = true;
+        tx.cv.notify_all();
+    }
+    if (tx.th.joinable()) tx.th.join();
+    if (tx.key) tx.key->close();
 
     http.stop();
     llm.stop();

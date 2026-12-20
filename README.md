@@ -243,10 +243,23 @@ control lines.
 
 Nothing keys or transmits unless sending is explicitly enabled with
 `--enable-tx`. Without it, `dcw-rig send` only shows what would be sent, and
-PTT on is refused. PTT off is always allowed. The web page never keys a
-radio: it prepares and logs messages only. A prepared message is marked as
-held if another station is sending on the channel (listen before transmit).
-The hard transmit lockout is planned for Phase 4.
+PTT on is refused. PTT off is always allowed. The web page can send a prepared message through
+the keyer only when `dcw-station` was started with `--enable-tx`; otherwise
+the Send button is disabled and says sending is off. The page shows clearly
+whether sending is enabled. Listen before transmit: if another station is
+sending on the channel (or stopped less than 3 seconds ago), the message is
+held, the page says so, and it is sent when the channel is clear. A held
+message can be cancelled, and a transmission in progress can be stopped,
+which releases the key. The hard transmit lockout is planned for Phase 4.
+
+### Sending from the web page
+
+The keying serial port is set with `key_device` in the station config, or
+`--key-device PATH`. `key_line = dtr` or `rts` (or `--key-line`) chooses the
+line, and `invert_key = yes` (or `--invert-key`) keys when the line is low.
+The port is opened only when sending is enabled, and opening it puts the key
+up. If sending is enabled but no keying port is configured or it cannot be
+opened, the page says so and nothing is sent.
 
 
 ### Build Phase 3
@@ -275,6 +288,8 @@ timezone = America/Detroit
 rig_model = 1042
 rig_device = /dev/ttyUSB0
 rig_baud = 38400
+key_device = /dev/ttyUSB1
+key_line = dtr
 ```
 
 - `callsign`, `name`, `qth`: used in suggested replies, the CQ message and
@@ -285,6 +300,8 @@ rig_baud = 38400
   UTC is always shown as well.
 - `rig_model`, `rig_device`, `rig_baud`: the radio chosen in the web UI or by
   detection.
+- `key_device`, `key_line`, `invert_key`: the serial port and line that key
+  the radio for sending from the web page.
 
 `dcw-rig config` prints the settings in use.
 
@@ -301,8 +318,24 @@ conversation such as emergency or news messages works. The preview shows
 what was typed, what will be sent, and the plain-English reading.
 `--literal` sends text that is already CW abbreviations. `--add-id` adds
 `DE <call sign>`, and a message that ends a contact gets the call sign
-before the final `SK` or `CL`. A timed automatic identification every 10
-minutes is not implemented yet.
+before the final `SK` or `CL`.
+
+### Automatic identification
+
+When sending from the web page is enabled, `dcw-station` identifies
+automatically with the configured call sign by adding `DE <call sign>`:
+
+- to a message that ends the contact (`SK` or `CL`), and
+- to the next message sent once 10 minutes have passed since this station
+  last identified in the contact (or since it started sending in the
+  contact without identifying).
+
+The call sign is not added to every message. A message that already contains
+`DE <call sign>`, such as the CQ call, counts as an identification. If no
+call sign is configured, none is invented, and the log notes that
+identification is due. The preview shows the identification that will be
+added. `dcw-rig send` is a one-shot command and has no timer; it adds the
+identification at the end of a contact or with `--add-id`.
 
 `dcw-rig send` drives DTR or RTS on the keying serial port with standard
 Morse timing. Use `--dry-run --record FILE` to record the planned line
@@ -361,9 +394,13 @@ radio.
 - Not tested on a real radio, serial adapter or the Dell desktop.
 - Pseudo-terminals do not support modem control lines, so DTR/RTS keying was
   tested with recorded line changes and simulated modem lines.
-- The web page does not key. Keying is done by `dcw-rig send` with
-  `--enable-tx`.
-- Automatic identification on a 10-minute timer is not implemented.
+- Sending from the web page was tested with simulated modem control lines on
+  a pseudo-terminal, not with a real keying interface.
+- The 10-minute identification timer starts with the first message sent from
+  the web page after the program starts or after a contact ends. Messages
+  sent with `dcw-rig send` are not counted.
+- A message held because the channel is busy is sent automatically when the
+  channel has been clear for 3 seconds, unless it is cancelled.
 - Receive control values are read once when the radio connects. A control
   the radio does not answer is not shown.
 - Auto-detect tries a list of likely models, not every Hamlib model. Other

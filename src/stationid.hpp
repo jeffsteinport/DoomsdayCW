@@ -22,8 +22,9 @@
 //
 // This helper decides, from the configured call sign and the message being
 // sent, whether an identification ("DE <callsign>") should be added, and adds
-// it. It never transmits: it only prepares text for the send path. Automatic
-// timed identification is not done in Phase 3.
+// it. It never transmits: it only prepares text for the send path.
+// IdentificationTracker keeps the 10-minute timing for automatic
+// identification during a long contact.
 #include <string>
 
 namespace dcw {
@@ -45,5 +46,31 @@ bool ends_contact(const std::string& cw);
 
 /// True if the CW text already identifies with this call sign ("DE CALL").
 bool contains_id(const std::string& cw, const std::string& callsign);
+
+/// Tracks when this station last identified, so that a long contact is
+/// identified at least every 10 minutes. Times are seconds from any steady
+/// clock. Only transmissions that were actually sent are recorded.
+class IdentificationTracker {
+public:
+    explicit IdentificationTracker(double interval_s = 600.0) : interval_(interval_s) {}
+
+    /// True if the next transmission should identify because the interval has
+    /// passed since this station last identified (or since it started sending
+    /// in this contact without identifying).
+    bool due(double now_s) const;
+
+    /// Record a transmission that was sent. identified: the sent text
+    /// contained "DE <callsign>". ends: the sent text ended the contact.
+    void note_sent(double now_s, bool identified, bool ends);
+
+    bool in_contact() const { return in_contact_; }
+    double interval_s() const { return interval_; }
+
+private:
+    double interval_;
+    bool in_contact_ = false;
+    bool have_ref_ = false;
+    double ref_s_ = 0;  ///< last identification, or first send of the contact
+};
 
 }  // namespace dcw

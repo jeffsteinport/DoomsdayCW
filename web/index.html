@@ -108,14 +108,18 @@
       <label><input type="checkbox" id="literal"> already CW abbreviations</label>
       <label><input type="checkbox" id="addid"> add my call sign (identification)</label>
       <button id="previewbtn" type="button">Preview</button>
-      <button id="sendbtn" type="button" disabled title="Sending from the web page is not available in this version">Send (not available from the web page)</button>
+      <button id="sendbtn" type="button" disabled title="Sending is off">Send</button>
+      <button id="abortbtn" type="button" style="display:none">Stop sending</button>
+      <button id="cancelbtn" type="button" style="display:none">Cancel held message</button>
     </div>
     <div class="kv" id="preview">
       <span class="k">You typed</span><span id="p_typed" class="muted">nothing yet</span>
       <span class="k">Will be sent as</span><span id="p_cw" class="cw"></span>
       <span class="k">In plain English</span><span id="p_en"></span>
     </div>
-    <div class="muted" id="sendnote">Preview only. Choosing a reply or pressing Preview never transmits.</div>
+    <div id="txstate" style="font-weight:bold">Sending: checking…</div>
+    <div class="muted" id="sendnote">Choosing a reply or pressing Preview never transmits. Send transmits only when sending is enabled.</div>
+    <div id="sendresult"></div>
   </section>
   <section>
     <h2>Completed transmissions: raw decoded CW beside the local model output, with suggested replies</h2>
@@ -358,7 +362,7 @@
       ', location ' + (st.qth || 'not set') + ', sending speed ' + st.wpm + ' WPM' +
       (st.config_loaded ? '' : ' (no config file found)');
     const tp = document.getElementById('txpill');
-    tp.textContent = st.tx_enabled ? 'sending enabled, but web sending is not connected' : 'sending off';
+    tp.textContent = st.tx_enabled ? (st.keyer_ready ? 'sending ENABLED' : 'sending enabled, no keyer') : 'sending off';
   }).catch(() => {});
 
 
@@ -489,9 +493,56 @@
       document.getElementById('macrotext').value = '';
       loadMacros();
     });
-  });
-  loadMacros();
+  });  loadMacros();
 
+  // ---------------- Sending from the web page ----------------
+  let txInfo = { tx_enabled: false, keyer_ready: false, state: 'idle' };
+  function showTx(j) {
+    txInfo = j;
+    const st = document.getElementById('txstate');
+    const sb = document.getElementById('sendbtn');
+    const tp = document.getElementById('txpill');
+    if (!j.tx_enabled) {
+      st.textContent = 'Sending is OFF. Messages can be previewed, but nothing is transmitted. Start dcw-station with --enable-tx to allow sending.';
+      st.style.color = '';
+      sb.disabled = true; sb.textContent = 'Send (sending is off)';
+      tp.textContent = 'sending off';
+    } else if (!j.keyer_ready) {
+      st.textContent = 'Sending is ENABLED, but no keyer is available (' + j.keyer + '). Nothing can be transmitted.';
+      st.style.color = '#f2cc60';
+      sb.disabled = true; sb.textContent = 'Send (no keyer)';
+      tp.textContent = 'sending enabled, no keyer';
+    } else {
+      st.textContent = 'Sending is ENABLED. Send transmits the message shown above through the keyer (' + j.keyer + ').' +
+        (j.channel_busy ? ' Another station is sending now: a message sent now is held until the channel is clear.' : '');
+      st.style.color = '#ff7b72';
+      sb.disabled = false; sb.textContent = 'Send';
+      tp.textContent = 'sending ENABLED';
+    }
+    let r = j.last_result || '';
+    if (j.state === 'sending') r = 'Sending now: ' + j.current_cw;
+    if (j.state === 'held') r = 'Held: "' + j.held_text + '" is waiting. ' + (j.last_result || '');
+    document.getElementById('sendresult').textContent = r;
+    document.getElementById('abortbtn').style.display = j.state === 'sending' ? '' : 'none';
+    document.getElementById('cancelbtn').style.display = j.state === 'held' ? '' : 'none';
+  }
+  function pollTx() {
+    fetch('api/send/status').then(r => r.json()).then(showTx).catch(() => {});
+  }
+  pollTx();
+  setInterval(pollTx, 1000);
+  document.getElementById('sendbtn').addEventListener('click', () => {
+    const t = document.getElementById('typed').value;
+    if (!t.trim()) { document.getElementById('sendresult').textContent = 'Nothing to send.'; return; }
+    const lit = document.getElementById('literal').checked ? '&literal=1' : '';
+    const id = document.getElementById('addid').checked ? '&add_id=1' : '';
+    fetch('api/send?text=' + encodeURIComponent(t) + lit + id).then(r => r.json()).then(j => {
+      document.getElementById('sendresult').textContent = j.result;
+      pollTx(); loadLog();
+    }).catch(() => {});
+  });
+  document.getElementById('abortbtn').addEventListener('click', () => { fetch('api/send/abort').then(pollTx); });
+  document.getElementById('cancelbtn').addEventListener('click', () => { fetch('api/send/cancel').then(() => { pollTx(); loadLog(); }); });
   document.getElementById('preparebtn').addEventListener('click', () => {
     const t = document.getElementById('typed').value;
     const lit = document.getElementById('literal').checked ? '&literal=1' : '';

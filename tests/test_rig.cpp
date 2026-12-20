@@ -356,6 +356,37 @@ static void test_config_replies_id() {
     CHECK(!id.id_added && !id.note.empty(), "no call sign, no id");
 }
 
+static void test_id_tracker() {
+    std::printf("-- automatic identification timing\n");
+    IdentificationTracker t(600.0);
+    CHECK(!t.due(0), "nothing due before any transmission");
+    // CQ identifies.
+    t.note_sent(0, true, false);
+    CHECK(t.in_contact(), "contact started");
+    CHECK(!t.due(300), "not due after 5 minutes");
+    CHECK(!t.due(599), "not due just before 10 minutes");
+    CHECK(t.due(600), "due 10 minutes after identifying");
+    t.note_sent(610, true, false);
+    CHECK(!t.due(1200), "timer restarts after identifying again");
+    CHECK(t.due(1210), "due 10 minutes after the second identification");
+    // End of contact resets.
+    t.note_sent(1211, true, true);
+    CHECK(!t.in_contact() && !t.due(5000), "end of contact resets the timer");
+    // A contact started without identifying: due 10 minutes after the first send.
+    t.note_sent(100, false, false);
+    CHECK(!t.due(699), "not due before 10 minutes from first send");
+    CHECK(t.due(700), "due 10 minutes after first send without identification");
+    t.note_sent(705, false, false);
+    CHECK(t.due(706), "still due until an identification is sent");
+    t.note_sent(707, true, false);
+    CHECK(!t.due(1300), "identified");
+    // Planning with the tracker's decision.
+    IdPlan id = plan_identification("R R TNX", "K2ABC", false, t.due(1307));
+    CHECK(id.id_added && id.cw == "R R TNX DE K2ABC", "id added when due: %s", id.cw.c_str());
+    id = plan_identification("R R TNX", "", false, t.due(1307));
+    CHECK(!id.id_added && id.cw == "R R TNX", "no call sign, none invented");
+}
+
 int main() {
     std::printf("DoomsdayCW Phase 3 tests (simulated rig and lines, no real radio)\n\n");
     test_send_text();
@@ -363,6 +394,7 @@ int main() {
     test_pty();
     test_cat();
     test_config_replies_id();
+    test_id_tracker();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

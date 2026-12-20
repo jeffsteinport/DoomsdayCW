@@ -40,6 +40,9 @@ struct StationConfig {
     std::string rig_model;  ///< Hamlib model number or name, empty if no radio configured
     std::string rig_device; ///< CAT serial port
     int rig_baud = 0;       ///< CAT serial speed, 0 = model default
+    std::string key_device; ///< serial port whose DTR/RTS keys the radio, empty if none
+    std::string key_line = "dtr";  ///< dtr or rts
+    bool invert_key = false;       ///< key when the line is low
     std::string path;       ///< file that was read, empty if none
     bool loaded = false;
     std::vector<std::string> warnings;

@@ -91,4 +91,25 @@ IdPlan plan_identification(const std::string& cw, const std::string& callsign, b
     return p;
 }
 
+bool IdentificationTracker::due(double now_s) const {
+    return in_contact_ && have_ref_ && now_s - ref_s_ >= interval_;
+}
+
+void IdentificationTracker::note_sent(double now_s, bool identified, bool ends) {
+    if (ends) {
+        in_contact_ = false;
+        have_ref_ = false;
+        return;
+    }
+    if (!in_contact_) {
+        in_contact_ = true;
+        have_ref_ = true;
+        ref_s_ = now_s;
+    }
+    if (identified) {
+        have_ref_ = true;
+        ref_s_ = now_s;
+    }
+}
+
 }  // namespace dcw
