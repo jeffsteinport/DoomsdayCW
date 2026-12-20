@@ -167,6 +167,10 @@ if(BUILD_TESTING)
   target_link_libraries(dcw-tests PRIVATE dcw_core)
   add_test(NAME decode_accuracy COMMAND dcw-tests)
 
+  add_executable(dcw-scenario-tests tests/test_scenarios.cpp)
+  target_link_libraries(dcw-scenario-tests PRIVATE dcw_core)
+  add_test(NAME real_world_scenarios COMMAND dcw-scenario-tests)
+
   add_executable(dcw-stream-tests tests/test_stream.cpp)
   target_link_libraries(dcw-stream-tests PRIVATE dcw_core)
   add_test(NAME streaming_decode COMMAND dcw-stream-tests)

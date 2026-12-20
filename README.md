@@ -396,15 +396,82 @@ radio.
   tested with recorded line changes and simulated modem lines.
 - Sending from the web page was tested with simulated modem control lines on
   a pseudo-terminal, not with a real keying interface.
-- The 10-minute identification timer starts with the first message sent from
-  the web page after the program starts or after a contact ends. Messages
-  sent with `dcw-rig send` are not counted.
+- The identification timer is saved next to the station config file
+  (`<config>.id-state`), so it survives a restart, and `dcw-rig send` uses
+  the same saved timer when it really keys the serial port. A dry run does
+  not change it. The saved time is clock time, so changing the computer's
+  clock can change when identification becomes due.
 - A message held because the channel is busy is sent automatically when the
   channel has been clear for 3 seconds, unless it is cancelled.
-- Receive control values are read once when the radio connects. A control
-  the radio does not answer is not shown.
+- Receive controls that answer are read again every time the page asks for
+  the radio status (about every 2 seconds). A control that does not answer is
+  asked again every 30 seconds, at most 10 times per connection.
 - Auto-detect tries a list of likely models, not every Hamlib model. Other
   radios can still be chosen by hand from the list.
+
+## Improvements and Phase 4 start
+
+### Easier to use
+
+- The top of the page shows **Sending: OFF**, **Sending: ON** or **Sending:
+  blocked by lockout**, and **Radio: connected** or **Radio: not connected**.
+- A **Before you start** box explains in plain words what is missing: no call
+  sign, no radio, or sending enabled without a keying port.
+- **Your station details** can be entered on the page (call sign, name,
+  location, sending speed) and are saved in the station config file. A call
+  sign must contain letters and numbers. No call sign is ever invented.
+- Received messages show the raw decoded CW beside a **Plain English**
+  reading made from the fixed abbreviation table. This is shown even when the
+  local model is off. The model's copy of the raw text is available under a
+  small fold-out and never replaces the raw text.
+- The radio controls are folded away under **Radio** below the live decode,
+  and the glossary is folded away at the bottom.
+- The frequency can be typed in MHz (`14.060`) or Hz (`14060000`).
+- The contact log keeps one line per sent message. A message that was held or
+  queued is updated with its result (sent, stopped, not sent) instead of
+  getting a second line. Statuses are shown in plain words.
+- Typing "this is" in ordinary English is no longer turned into `DE`.
+
+### Phase 4: transmit lockout, relay and band hopping
+
+These are off by default and were tested only with simulations.
+
+- **Hard transmit lockout.** `--tx-lockout`, `tx_lockout = yes` in the config,
+  or the **Turn transmit lockout ON** button on the page. While the lockout is
+  on, nothing is sent, even if the program was started with `--enable-tx`:
+  web sending, relay forwarding, CAT PTT on, and `dcw-rig send` are refused.
+  A transmission in progress is stopped and the key is released. A held
+  message is dropped and logged as not sent. Turning the lockout off never
+  turns sending on by itself. The button saves the setting in the config.
+- **Store-and-forward relay.** Start with `--relay`, or turn the relay on from
+  the page. Received messages are stored in a relay list on the page. When
+  sending is enabled, the lockout is off, a keyer is available and the
+  channel has been clear, the oldest stored message is forwarded as it was
+  received. Forwarded messages follow the same identification rules. A
+  stored message can be dropped from the page. If sending is off or the
+  lockout is on, messages are stored but not forwarded.
+- **Band hopping.** `--hop-freqs 7.030,14060000 --hop-interval 300` makes the
+  station listen on those frequencies in turn, using CAT to change the
+  receive frequency. Frequencies can be in MHz, kHz or Hz. Hopping never
+  transmits and waits while a message is being sent or held. It needs a
+  connected radio. It does not scan a band and does not interrupt listening
+  except for the moment the frequency changes.
+
+### Real-world scenario tests
+
+`dcw-scenario-tests` (ctest name `real_world_scenarios`) generates synthetic
+CW for weak signals, fading, signals that come and go, noise, static crashes,
+a nearby carrier, overlapping stations, speed changes, slow and fast sending,
+different tone pitches, and uneven hand-sent timing. It prints the accuracy
+of each scenario. Scenarios that the decoder still handles poorly are
+reported as "known weak" and do not fail the test.
+
+The decoder still rejects uneven hand-sent timing: a beginner fist with
+15-20% uneven timing, very sloppy timing, and dahs that are 2 or 4.5 times a
+dit all decoded nothing. Very weak signals (SNR 0 dB or less), deep or slow
+fading with noise, signals that come and go, a carrier 100 Hz away, and
+5 WPM sending with noise also decoded poorly. Noise-only audio produced no
+decoded signal in 20 test files.
 
 ### Sending later
 
