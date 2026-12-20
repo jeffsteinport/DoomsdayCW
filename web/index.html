@@ -38,7 +38,7 @@
     tr { border-bottom:2px solid var(--line); padding:4px 0; }
     td { border:none; padding:2px 10px; width:auto !important; }
     td.raw::before { content:"Raw: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
-    td.llm::before { content:"Model: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
+    td.llm::before { content:"Plain English: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
   }
   .sendbox textarea { width:100%; min-height:60px; background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
   .sendbox { padding:10px 12px; display:grid; gap:8px; }
@@ -52,6 +52,15 @@
   .replies { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
   td.sugg { width:20%; }
   .row2 { display:flex; gap:12px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:13px; }
+  .pill.ok { color:#7ee787; border-color:#238636; }
+  .pill.bad { color:#ff7b72; border-color:#da3633; font-weight:bold; }
+  .pill.warnp { color:#f2cc60; border-color:#9e6a03; }
+  .setup { margin:10px 14px 0; padding:8px 12px; border:1px solid #9e6a03; background:#2b2200; color:#f2cc60; border-radius:6px; }
+  .setup ul { margin:4px 0 0 18px; padding:0; }
+  details.fold > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-weight:600; font-size:14px; }
+  details.fold[open] > summary { border-bottom:1px solid var(--line); }
+  input[type=text], input:not([type]), input[type=number] { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:4px 6px; font:inherit; }
+  .station-form label { display:inline-flex; gap:4px; align-items:center; }
   @media (max-width: 700px) { td.sugg::before { content:"Suggested replies: "; color:var(--muted); font-size:12px; } .kv { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -61,10 +70,13 @@
   <span class="pill">source <b id="src">…</b></span>
   <span class="pill">model <b id="llm">…</b></span>
   <span class="pill">bursts <b id="count">0</b></span>
-  <span class="pill">call sign <b id="call">…</b></span>
-  <span class="pill" id="txpill">sending off</span>
+  <span class="pill">your call sign: <b id="call">…</b></span>
+  <span class="pill" id="txpill">Sending: off</span>
+  <span class="pill" id="lockpill" style="display:none">Transmit lockout: ON</span>
+  <span class="pill" id="rigpill">Radio: not connected</span>
   <span class="pill" id="conn">connecting…</span>
 </header>
+<div class="setup" id="setup" style="display:none"><b>Before you start</b><ul id="setuplist"></ul></div>
 <main>
   <div>
     <canvas id="wf"></canvas>
@@ -72,15 +84,22 @@
   </div>
 
   <div id="alertbar" style="display:none; background:#3d2e00; border:1px solid #f2cc60; color:#f2cc60; padding:8px 12px; border-radius:6px"></div>
-  <section class="sendbox">
-    <h2 style="margin:-10px -12px 0">Radio (Hamlib CAT)</h2>
+  <section>
+    <h2>Live decode (raw, in progress)</h2>
+    <div class="live" id="live"><span class="muted">nothing being copied</span></div>
+  </section>
+  <section>
+   <details class="fold" id="radiobox">
+    <summary>Radio: frequency, mode and connection <span id="rigsummary" class="muted"></span></summary>
+    <div class="sendbox">
     <div class="row2"><span id="rigstatus">Radio not connected</span></div>
     <div class="kv">
       <span class="k">Frequency</span><span id="rigfreq" class="cw">—</span>
       <span class="k">Mode</span><span id="rigmode" class="cw">—</span>
     </div>
     <div class="row2">
-      <label>Set frequency (Hz) <input id="setfreq" type="number" step="10" style="width:9em"></label>
+      <label>New frequency <input id="setfreq" type="text" placeholder="e.g. 14.060 or 14060000" style="width:12em"></label>
+      <span class="muted">in MHz (14.060) or Hz (14060000)</span>
       <label>Mode <select id="setmode"><option>CW</option><option>CWR</option><option>USB</option><option>LSB</option><option>AM</option><option>FM</option></select></label>
       <button id="rigset" type="button">Set frequency and mode</button>
     </div>
@@ -95,18 +114,28 @@
     </div>
     <div id="detectout" class="muted"></div>
     <div class="muted" id="rigmsg"></div>
-  </section>
-  <section>
-    <h2>Live decode (raw, in progress)</h2>
-    <div class="live" id="live"><span class="muted">nothing being copied</span></div>
+    </div>
+   </details>
   </section>
   <section class="sendbox">
-    <h2 style="margin:-10px -12px 0">Send: type ordinary English, or pick a suggested reply below</h2>
+    <h2 style="margin:-10px -12px 0">Send a message: type ordinary English, or pick a suggested reply from a received message below</h2>
     <div class="row2" id="stationinfo"></div>
+    <details class="fold" id="stationedit" style="border:1px solid var(--line); border-radius:6px">
+      <summary>Your station details (call sign, name, location, speed)</summary>
+      <div class="row2 station-form" style="padding:8px 12px">
+        <label>Call sign <input id="in_call" type="text" placeholder="e.g. K2ABC" style="width:8em"></label>
+        <label>Name <input id="in_name" type="text" style="width:9em"></label>
+        <label>Location <input id="in_qth" type="text" style="width:11em"></label>
+        <label>Sending speed (WPM) <input id="in_wpm" type="number" min="3" max="60" style="width:5em"></label>
+        <button id="stationsave" type="button">Save station details</button>
+        <span id="stationsaveresult"></span>
+      </div>
+      <div class="muted" style="padding:0 12px 8px">Saved in <span id="cfgpath">the station config file</span>. Your call sign is only sent to identify your station: at the end of a contact and at least every 10 minutes, not on every message.</div>
+    </details>
     <textarea id="typed" placeholder="Type what you want to say in ordinary English, for example: thanks for the call, my name is Jeff"></textarea>
     <div class="row2">
-      <label><input type="checkbox" id="literal"> already CW abbreviations</label>
-      <label><input type="checkbox" id="addid"> add my call sign (identification)</label>
+      <label title="Tick this if you typed CW abbreviations yourself, such as TNX FER CALL"><input type="checkbox" id="literal"> my text is already in CW abbreviations</label>
+      <label title="Your call sign is added automatically at the end of a contact and every 10 minutes"><input type="checkbox" id="addid"> add my call sign now</label>
       <button id="previewbtn" type="button">Preview</button>
       <button id="sendbtn" type="button" disabled title="Sending is off">Send</button>
       <button id="abortbtn" type="button" style="display:none">Stop sending</button>
@@ -118,19 +147,24 @@
       <span class="k">In plain English</span><span id="p_en"></span>
     </div>
     <div id="txstate" style="font-weight:bold">Sending: checking…</div>
+    <div class="row2">
+      <span id="lockstate">Transmit lockout: checking…</span>
+      <button id="lockon" type="button">Turn transmit lockout ON (stop all sending)</button>
+      <button id="lockoff" type="button">Turn transmit lockout off</button>
+    </div>
     <div class="muted" id="sendnote">Choosing a reply or pressing Preview never transmits. Send transmits only when sending is enabled.</div>
     <div id="sendresult"></div>
   </section>
   <section>
-    <h2>Completed transmissions: raw decoded CW beside the local model output, with suggested replies</h2>
+    <h2>Received messages: raw decoded CW beside the plain-English reading, with suggested replies</h2>
     <table>
-      <thead><tr><th>Time</th><th>Signal</th><th>Raw decoded CW</th><th>Model cleanup / translation</th><th>Suggested replies</th></tr></thead>
+      <thead><tr><th>Time (local and UTC)</th><th>Signal</th><th>Raw decoded CW (as received)</th><th>Plain English</th><th>Suggested replies</th></tr></thead>
       <tbody id="bursts"></tbody>
     </table>
   </section>
 
   <section class="sendbox">
-    <h2 style="margin:-10px -12px 0">Start a contact and saved messages</h2>
+    <h2 style="margin:-10px -12px 0">Start a contact (CQ) and your saved message buttons</h2>
     <div class="row2">
       <button id="cqbtn" type="button">Call anyone (CQ)<span class="cw" id="cqcw"></span></button>
     </div>
@@ -141,9 +175,21 @@
       <button id="macroadd" type="button">Save message button</button>
     </div>
     <div class="row2">
-      <button id="preparebtn" type="button">Log this message as prepared (does not send)</button>
+      <button id="preparebtn" type="button" title="Writes the message in the send box into the contact log without transmitting it">Add the message in the send box to the contact log without sending</button>
       <span id="prepareresult"></span>
     </div>
+  </section>
+  <section class="sendbox" id="relaysection" style="display:none">
+    <h2 style="margin:-10px -12px 0">Relay: store received messages and forward them later</h2>
+    <div class="row2"><span id="relaystate"></span>
+      <button id="relayon" type="button">Turn relay on</button>
+      <button id="relayoff" type="button">Turn relay off</button>
+    </div>
+    <div class="muted">The relay is off unless turned on. Stored messages are forwarded only when sending is enabled, the transmit lockout is off, and the channel is clear.</div>
+    <table>
+      <thead><tr><th>Local time</th><th>UTC</th><th>Stored message</th><th>Status</th><th></th></tr></thead>
+      <tbody id="relayrows"></tbody>
+    </table>
   </section>
   <section>
     <h2>Contact log (local time and UTC) <button id="exportbtn" type="button" style="float:right">Export contact log</button></h2>
@@ -157,10 +203,14 @@
       <tbody id="logrows"></tbody>
     </table>
   </section>
-  <section class="sendbox">
-    <h2 style="margin:-10px -12px 0">Common CW abbreviations</h2>
-    <div id="glossary" style="columns:3; column-gap:20px; font-size:14px"></div>
+  <section>
+   <details class="fold">
+    <summary>Common CW abbreviations (beginner glossary)</summary>
+    <div class="sendbox">
+    <div id="glossary" style="columns:3 12em; column-gap:20px; font-size:14px"></div>
     <div class="muted">In received text, "?" after a letter means the decoder was not sure of that letter. "*" means the pattern could not be decoded.</div>
+    </div>
+   </details>
   </section>
 </main>
 <script>
@@ -238,8 +288,15 @@
   function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
   function llmCell(b) {
+    // The plain-English reading comes from the fixed abbreviation table and is
+    // always shown, even when the local model is off or unavailable.
+    const en = b.english ? '<div class="en-line">' + esc(b.english) + '</div>' : '';
+    if (b.llm_status !== 'done' || !b.llm_text) {
+      const why = {pending: 'model still working…', unavailable: 'model unavailable', skipped: '', error: 'model error'}[b.llm_status];
+      return en + (why ? '<div class="muted" style="font-size:12px">' + why + '</div>' : '');
+    }
     switch (b.llm_status) {
-      case 'done': return esc(b.llm_text);
+      case 'done': return en + '<details style="font-size:12px"><summary class="muted">model copy of the raw text</summary>' + esc(b.llm_text) + '</details>';
       case 'pending': return '<span class="muted">waiting for model…</span>';
       case 'unavailable': return '<span class="muted">model unavailable</span>';
       case 'skipped': return '<span class="muted">model not used</span>';
@@ -309,6 +366,18 @@
       '<td class="sugg">' + suggCell(b) + '</td></tr>').join('');
   }
 
+  // ---------------- Setup hints and status pills ----------------
+  const setupState = { call: null, rig: null, tx: null };
+  function renderSetup() {
+    const items = [];
+    if (setupState.call === false) items.push('Your call sign is not set. Open "Your station details" in the Send section and enter it, so the CQ button and automatic identification can use it. No call sign is ever invented.');
+    if (setupState.rig === false) items.push('No radio is connected. You can still listen to the audio being decoded. To see and change the radio frequency, open "Radio" and use Auto-detect radio or choose your radio and port.');
+    if (setupState.tx === 'nokeyer') items.push('Sending is enabled, but no keying port is available, so nothing can be sent. Set key_device in the station config file (or start with --key-device) to the serial port that keys the radio.');
+    const el = document.getElementById('setup');
+    document.getElementById('setuplist').innerHTML = items.map(t => '<li>' + esc(t) + '</li>').join('');
+    el.style.display = items.length ? '' : 'none';
+  }
+
   function setStatus(s) {
     if (s.wf_bins) bins = s.wf_bins;
     if (s.wf_max_hz) maxHz = s.wf_max_hz;
@@ -355,15 +424,37 @@
   document.getElementById('addid').addEventListener('change', () => {
     showPreview(document.getElementById('typed').value, document.getElementById('literal').checked);
   });
-  fetch('api/station').then(r => r.json()).then(st => {
+  function loadStation() { fetch('api/station').then(r => r.json()).then(st => {
     document.getElementById('call').textContent = st.callsign || 'not set';
+    setupState.call = !!st.callsign;
+    renderSetup();
+    if (st.config_path) document.getElementById('cfgpath').textContent = st.config_path;
+    if (document.activeElement === document.body || !document.getElementById('in_call').value) {
+      document.getElementById('in_call').value = st.callsign || '';
+      document.getElementById('in_name').value = st.name || '';
+      document.getElementById('in_qth').value = st.qth || '';
+      document.getElementById('in_wpm').value = st.wpm || '';
+    }
+    if (!st.callsign) document.getElementById('stationedit').open = true;
     document.getElementById('stationinfo').textContent =
       'Your station: call sign ' + (st.callsign || 'not set') + ', name ' + (st.name || 'not set') +
       ', location ' + (st.qth || 'not set') + ', sending speed ' + st.wpm + ' WPM' +
       (st.config_loaded ? '' : ' (no config file found)');
-    const tp = document.getElementById('txpill');
-    tp.textContent = st.tx_enabled ? (st.keyer_ready ? 'sending ENABLED' : 'sending enabled, no keyer') : 'sending off';
-  }).catch(() => {});
+  }).catch(() => {}); }
+  loadStation();
+  document.getElementById('stationsave').addEventListener('click', () => {
+    const q = 'callsign=' + encodeURIComponent(document.getElementById('in_call').value) +
+      '&name=' + encodeURIComponent(document.getElementById('in_name').value) +
+      '&qth=' + encodeURIComponent(document.getElementById('in_qth').value) +
+      '&wpm=' + encodeURIComponent(document.getElementById('in_wpm').value);
+    fetch('api/station/save?' + q).then(r => r.json()).then(j => {
+      const out = document.getElementById('stationsaveresult');
+      if (!j.ok) { out.textContent = j.error; return; }
+      out.textContent = 'Saved.';
+      document.getElementById('in_call').value = '';
+      loadStation(); loadCq(); replyCache.clear(); renderBursts();
+    }).catch(() => {});
+  });
 
 
   // ---------------- Phase 3 UI ----------------
@@ -388,6 +479,12 @@
     const st = document.getElementById('rigstatus');
     st.textContent = r.connected ? r.status + (r.device ? ' on ' + r.device : '') : (r.status || 'Radio not connected');
     st.className = r.connected ? '' : 'warn';
+    const rp = document.getElementById('rigpill');
+    rp.textContent = r.connected ? 'Radio: connected' + (r.freq_hz ? ', ' + (r.freq_hz / 1e6).toFixed(4) + ' MHz' : '') + (r.mode ? ' ' + r.mode : '') : 'Radio: not connected';
+    rp.className = 'pill ' + (r.connected ? 'ok' : 'warnp');
+    document.getElementById('rigsummary').textContent = r.connected ? '' : '(no radio connected)';
+    setupState.rig = !!r.connected;
+    renderSetup();
     document.getElementById('rigfreq').textContent = r.connected && r.freq_hz ? fmtHz(r.freq_hz) : '— (radio not connected)';
     document.getElementById('rigmode').textContent = r.connected && r.mode ? r.mode + (r.passband_hz ? ' (' + r.passband_hz + ' Hz)' : '') : '—';
     rigFreq = r.connected && r.freq_hz ? r.freq_hz : null;
@@ -423,8 +520,25 @@
     fetch('api/rig/connect?model=' + encodeURIComponent(m) + '&device=' + encodeURIComponent(d) + '&baud=' + encodeURIComponent(b || '0') + '&save=1')
       .then(r => r.json()).then(j => { showRig(j.rig); document.getElementById('rigmsg').textContent = j.ok ? 'Connected and saved in the config.' : j.error; });
   });
+  document.getElementById('radiobox').addEventListener('toggle', e => { if (e.isTrusted) e.target.dataset.touched = '1'; });
+  // Accept MHz (14.060, 14,060, 7.030) or Hz (14060000). Returns Hz or null.
+  function parseFreq(v) {
+    v = String(v || '').trim().replace(',', '.').replace(/\s*(mhz|hz|khz)\s*$/i, m => ' ' + m.trim().toLowerCase());
+    const unit = (v.match(/ (mhz|khz|hz)$/) || [])[1];
+    v = v.replace(/ (mhz|khz|hz)$/, '');
+    if (!v) return '';
+    const n = Number(v);
+    if (!isFinite(n) || n <= 0) return null;
+    if (unit === 'mhz') return Math.round(n * 1e6);
+    if (unit === 'khz') return Math.round(n * 1e3);
+    if (unit === 'hz') return Math.round(n);
+    if (n < 1000) return Math.round(n * 1e6);       // 14.06 or 14 -> MHz
+    if (n < 100000) return Math.round(n * 1e3);     // 14060 -> kHz
+    return Math.round(n);
+  }
   document.getElementById('rigset').addEventListener('click', () => {
-    const f = document.getElementById('setfreq').value;
+    const f = parseFreq(document.getElementById('setfreq').value);
+    if (f === null) { document.getElementById('rigmsg').textContent = 'Please enter a frequency such as 14.060 (MHz) or 14060000 (Hz). Nothing was changed.'; return; }
     const m = document.getElementById('setmode').value;
     fetch('api/rig/set?freq=' + encodeURIComponent(f) + '&mode=' + encodeURIComponent(m)).then(r => r.json()).then(j => {
       document.getElementById('rigmsg').textContent = j.ok ? 'Radio set.' : j.error;
@@ -502,23 +616,40 @@
     const st = document.getElementById('txstate');
     const sb = document.getElementById('sendbtn');
     const tp = document.getElementById('txpill');
-    if (!j.tx_enabled) {
+    const lp = document.getElementById('lockpill');
+    lp.style.display = j.lockout ? '' : 'none';
+    lp.className = 'pill warnp';
+    document.getElementById('lockstate').textContent = j.lockout ? 'Transmit lockout: ON. Nothing can be sent.' : 'Transmit lockout: off.';
+    document.getElementById('lockon').style.display = j.lockout ? 'none' : '';
+    document.getElementById('lockoff').style.display = j.lockout ? '' : 'none';
+    if (j.lockout) {
+      st.textContent = 'Transmit lockout is ON. Nothing is transmitted, even if sending was enabled.';
+      st.style.color = '#f2cc60';
+      sb.disabled = true; sb.textContent = 'Send (lockout on)';
+      tp.textContent = 'Sending: blocked by lockout'; tp.className = 'pill warnp';
+      setupState.tx = 'lockout';
+      renderSetup();
+    } else if (!j.tx_enabled) {
       st.textContent = 'Sending is OFF. Messages can be previewed, but nothing is transmitted. Start dcw-station with --enable-tx to allow sending.';
       st.style.color = '';
       sb.disabled = true; sb.textContent = 'Send (sending is off)';
-      tp.textContent = 'sending off';
+      tp.textContent = 'Sending: OFF'; tp.className = 'pill ok';
+      setupState.tx = 'off';
     } else if (!j.keyer_ready) {
       st.textContent = 'Sending is ENABLED, but no keyer is available (' + j.keyer + '). Nothing can be transmitted.';
       st.style.color = '#f2cc60';
       sb.disabled = true; sb.textContent = 'Send (no keyer)';
-      tp.textContent = 'sending enabled, no keyer';
+      tp.textContent = 'Sending: enabled, but no keying port'; tp.className = 'pill warnp';
+      setupState.tx = 'nokeyer';
     } else {
       st.textContent = 'Sending is ENABLED. Send transmits the message shown above through the keyer (' + j.keyer + ').' +
         (j.channel_busy ? ' Another station is sending now: a message sent now is held until the channel is clear.' : '');
       st.style.color = '#ff7b72';
       sb.disabled = false; sb.textContent = 'Send';
-      tp.textContent = 'sending ENABLED';
+      tp.textContent = j.state === 'sending' ? 'Sending: ON, transmitting now' : 'Sending: ON (enabled)'; tp.className = 'pill bad';
+      setupState.tx = 'on';
     }
+    renderSetup();
     let r = j.last_result || '';
     if (j.state === 'sending') r = 'Sending now: ' + j.current_cw;
     if (j.state === 'held') r = 'Held: "' + j.held_text + '" is waiting. ' + (j.last_result || '');
@@ -553,12 +684,40 @@
     });
   });
 
+  const statusWords = {received: 'received', sent: 'sent', queued: 'sending', held: 'waiting for a clear channel',
+    not_sent: 'not sent', held_channel_busy: 'prepared, channel was busy', dry_run: 'practice run, not sent', failed: 'failed', aborted: 'stopped'};
+  document.getElementById('lockon').addEventListener('click', () => { fetch('api/lockout?on=1').then(() => { pollTx(); }); });
+  document.getElementById('lockoff').addEventListener('click', () => {
+    if (confirm('Turn the transmit lockout off? Sending is still only possible if the program was started with --enable-tx.')) fetch('api/lockout?on=0').then(() => { pollTx(); });
+  });
+  function loadRelay() {
+    fetch('api/relay').then(r => r.json()).then(j => {
+      const sec = document.getElementById('relaysection');
+      if (!j.relay && !j.items.length) { sec.style.display = 'none'; return; }
+      sec.style.display = '';
+      document.getElementById('relaystate').textContent = j.relay ? 'Relay: ON. Received messages are stored and forwarded later.' : 'Relay: off. Stored messages are kept but not forwarded.';
+      const words = {stored: 'stored, waiting to be forwarded', forwarding: 'being forwarded', forwarded: 'forwarded', dropped: 'dropped', failed: 'not forwarded'};
+      document.getElementById('relayrows').innerHTML = j.items.slice().reverse().map(r =>
+        '<tr><td class="meta">' + esc(r.time_local) + '</td><td class="meta">' + esc(r.time_utc) + '</td><td class="mono">' + esc(r.text) + '</td>' +
+        '<td class="meta">' + esc(words[r.status] || r.status) + '</td><td>' + (r.status === 'stored' ? '<button type="button" data-relay-drop="' + r.id + '">Drop</button>' : '') + '</td></tr>').join('')
+        || '<tr><td class="muted">nothing stored yet</td></tr>';
+    }).catch(() => {});
+  }
+  loadRelay();
+  setInterval(loadRelay, 5000);
+  document.getElementById('relayon').addEventListener('click', () => { fetch('api/relay?on=1').then(loadRelay); });
+  document.getElementById('relayoff').addEventListener('click', () => { fetch('api/relay?on=0').then(loadRelay); });
+  document.getElementById('relayrows').addEventListener('click', e => {
+    const b = e.target.closest('button[data-relay-drop]');
+    if (b) fetch('api/relay?drop=' + b.dataset.relayDrop).then(loadRelay);
+  });
+
   function loadLog() {
     fetch('api/log?limit=200').then(r => r.json()).then(list => {
       document.getElementById('logrows').innerHTML = list.slice().reverse().map(e =>
         '<tr><td class="meta">' + esc(e.time_local) + '</td><td class="meta">' + esc(e.time_utc) + '</td>' +
-        '<td class="meta">' + (e.direction === 'rx' ? 'received' : 'to send') + (e.other_call ? '<br>' + esc(e.other_call) : '') + '</td>' +
-        '<td class="meta">' + esc(e.status.replace(/_/g, ' ')) + '</td>' +
+        '<td class="meta">' + (e.direction === 'rx' ? 'received' : 'sent by me') + (e.other_call ? '<br>' + esc(e.other_call) : '') + '</td>' +
+        '<td class="meta">' + esc(statusWords[e.status] || e.status.replace(/_/g, ' ')) + '</td>' +
         '<td class="mono">' + (e.typed ? '<span class="muted">typed: </span>' + esc(e.typed) + '<br>' : '') +
         esc(e.text) + (e.english && e.english !== e.text ? '<br><span class="muted">' + esc(e.english) + '</span>' : '') +
         (e.note ? '<br><span class="muted">' + esc(e.note) + '</span>' : '') + '</td></tr>').join('');
