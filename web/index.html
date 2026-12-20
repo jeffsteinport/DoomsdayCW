@@ -40,6 +40,19 @@
     td.raw::before { content:"Raw: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
     td.llm::before { content:"Model: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
   }
+  .sendbox textarea { width:100%; min-height:60px; background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
+  .sendbox { padding:10px 12px; display:grid; gap:8px; }
+  .kv { display:grid; grid-template-columns: 9.5em 1fr; gap:2px 8px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .kv .k { color:var(--muted); font-family:system-ui, sans-serif; font-size:13px; }
+  .kv .cw { color:var(--acc); }
+  button { background:#21262d; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; cursor:pointer; text-align:left; }
+  button:hover { border-color:var(--acc); }
+  button .cw { display:block; color:var(--acc); font-family: ui-monospace, Menlo, Consolas, monospace; }
+  button .en { color:var(--muted); font-size:12px; display:block; }
+  .replies { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  td.sugg { width:20%; }
+  .row2 { display:flex; gap:12px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:13px; }
+  @media (max-width: 700px) { td.sugg::before { content:"Suggested replies: "; color:var(--muted); font-size:12px; } .kv { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -48,6 +61,8 @@
   <span class="pill">source <b id="src">…</b></span>
   <span class="pill">model <b id="llm">…</b></span>
   <span class="pill">bursts <b id="count">0</b></span>
+  <span class="pill">call sign <b id="call">…</b></span>
+  <span class="pill" id="txpill">sending off</span>
   <span class="pill" id="conn">connecting…</span>
 </header>
 <main>
@@ -55,16 +70,93 @@
     <canvas id="wf"></canvas>
     <div class="scale" id="scale"></div>
   </div>
+
+  <div id="alertbar" style="display:none; background:#3d2e00; border:1px solid #f2cc60; color:#f2cc60; padding:8px 12px; border-radius:6px"></div>
+  <section class="sendbox">
+    <h2 style="margin:-10px -12px 0">Radio (Hamlib CAT)</h2>
+    <div class="row2"><span id="rigstatus">Radio not connected</span></div>
+    <div class="kv">
+      <span class="k">Frequency</span><span id="rigfreq" class="cw">—</span>
+      <span class="k">Mode</span><span id="rigmode" class="cw">—</span>
+    </div>
+    <div class="row2">
+      <label>Set frequency (Hz) <input id="setfreq" type="number" step="10" style="width:9em"></label>
+      <label>Mode <select id="setmode"><option>CW</option><option>CWR</option><option>USB</option><option>LSB</option><option>AM</option><option>FM</option></select></label>
+      <button id="rigset" type="button">Set frequency and mode</button>
+    </div>
+    <div class="row2" id="rigcontrols"></div>
+    <div class="row2">
+      <label>Find a radio <input id="modelsearch" placeholder="search, e.g. ftdx" style="width:10em"></label>
+      <select id="modellist" size="1" style="max-width:22em"></select>
+      <label>Port <input id="rigport" placeholder="/dev/ttyUSB0" style="width:10em"></label>
+      <label>Baud <input id="rigbaud" type="number" placeholder="default" style="width:6em"></label>
+      <button id="rigconnect" type="button">Connect</button>
+      <button id="rigdetect" type="button">Auto-detect radio</button>
+    </div>
+    <div id="detectout" class="muted"></div>
+    <div class="muted" id="rigmsg"></div>
+  </section>
   <section>
     <h2>Live decode (raw, in progress)</h2>
     <div class="live" id="live"><span class="muted">nothing being copied</span></div>
   </section>
+  <section class="sendbox">
+    <h2 style="margin:-10px -12px 0">Send: type ordinary English, or pick a suggested reply below</h2>
+    <div class="row2" id="stationinfo"></div>
+    <textarea id="typed" placeholder="Type what you want to say in ordinary English, for example: thanks for the call, my name is Jeff"></textarea>
+    <div class="row2">
+      <label><input type="checkbox" id="literal"> already CW abbreviations</label>
+      <label><input type="checkbox" id="addid"> add my call sign (identification)</label>
+      <button id="previewbtn" type="button">Preview</button>
+      <button id="sendbtn" type="button" disabled title="Sending from the web page is not available in this version">Send (not available from the web page)</button>
+    </div>
+    <div class="kv" id="preview">
+      <span class="k">You typed</span><span id="p_typed" class="muted">nothing yet</span>
+      <span class="k">Will be sent as</span><span id="p_cw" class="cw"></span>
+      <span class="k">In plain English</span><span id="p_en"></span>
+    </div>
+    <div class="muted" id="sendnote">Preview only. Choosing a reply or pressing Preview never transmits.</div>
+  </section>
   <section>
-    <h2>Completed transmissions: raw decoded CW beside the local model output</h2>
+    <h2>Completed transmissions: raw decoded CW beside the local model output, with suggested replies</h2>
     <table>
-      <thead><tr><th>Time</th><th>Signal</th><th>Raw decoded CW</th><th>Model cleanup / translation</th></tr></thead>
+      <thead><tr><th>Time</th><th>Signal</th><th>Raw decoded CW</th><th>Model cleanup / translation</th><th>Suggested replies</th></tr></thead>
       <tbody id="bursts"></tbody>
     </table>
+  </section>
+
+  <section class="sendbox">
+    <h2 style="margin:-10px -12px 0">Start a contact and saved messages</h2>
+    <div class="row2">
+      <button id="cqbtn" type="button">Call anyone (CQ)<span class="cw" id="cqcw"></span></button>
+    </div>
+    <div class="replies" id="macros"></div>
+    <div class="row2">
+      <input id="macrolabel" placeholder="button name, e.g. Need help" style="width:12em">
+      <input id="macrotext" placeholder="message in ordinary English" style="width:20em">
+      <button id="macroadd" type="button">Save message button</button>
+    </div>
+    <div class="row2">
+      <button id="preparebtn" type="button">Log this message as prepared (does not send)</button>
+      <span id="prepareresult"></span>
+    </div>
+  </section>
+  <section>
+    <h2>Contact log (local time and UTC) <button id="exportbtn" type="button" style="float:right">Export contact log</button></h2>
+    <div class="row2" style="padding:6px 12px">
+      <label>Time zone <input id="tzinput" placeholder="America/Detroit" style="width:12em"></label>
+      <button id="tzbtn" type="button">Set time zone</button>
+      <span id="tznow"></span>
+    </div>
+    <table>
+      <thead><tr><th>Local time</th><th>UTC</th><th>Direction</th><th>Status</th><th>Text</th></tr></thead>
+      <tbody id="logrows"></tbody>
+    </table>
+  </section>
+  <section class="sendbox">
+    <h2 style="margin:-10px -12px 0">Common CW abbreviations</h2>
+    <div id="glossary" style="columns:3; column-gap:20px; font-size:14px"></div>
+    <div class="muted">In received text, "?" after a letter means the decoder was not sure of that letter. "*" means the pattern could not be decoded.</div>
   </section>
 </main>
 <script>
@@ -98,8 +190,8 @@
     }
     ctx.putImageData(img, 0, 0);
     const sc = document.getElementById('scale');
-    sc.innerHTML = '';
-    for (let f = 0; f <= maxHz; f += 500) { const s = document.createElement('span'); s.textContent = f + ' Hz'; sc.appendChild(s); }
+    // scale labels are drawn by updateScale()
+    if (typeof updateScale === 'function') updateScale();
   }
 
   function colour(v) {
@@ -152,15 +244,65 @@
     }
   }
 
+  const replyCache = new Map();
+  function loadReplies(id) {
+    if (replyCache.has(id)) return;
+    replyCache.set(id, null);
+    fetch('api/replies?id=' + encodeURIComponent(id)).then(r => r.json()).then(p => {
+      replyCache.set(id, p);
+      renderBursts();
+    }).catch(() => replyCache.delete(id));
+  }
+  function suggCell(b) {
+    const p = replyCache.get(b.id);
+    if (!p) { loadReplies(b.id); return '<span class="muted">…</span>'; }
+    let h = '<div class="muted" style="font-size:12px">' + esc(p.summary) + '</div><div class="replies">';
+    p.replies.forEach((r, i) => {
+      h += '<button type="button" data-burst="' + b.id + '" data-i="' + i + '">' + esc(r.label) +
+           '<span class="cw">' + esc(r.cw) + '</span><span class="en">' + esc(r.english) + '</span></button>';
+    });
+    h += '<button type="button" data-custom="1">Type my own message</button></div>';
+    return h;
+  }
+  function showPreview(typed, literal) {
+    const q = 'api/send/preview?text=' + encodeURIComponent(typed) + (literal ? '&literal=1' : '') +
+              (document.getElementById('addid').checked ? '&add_id=1' : '');
+    fetch(q).then(r => r.json()).then(p => {
+      document.getElementById('p_typed').textContent = p.typed || '(nothing)';
+      document.getElementById('p_typed').className = p.typed ? '' : 'muted';
+      let cw = p.send_cw || p.cw;
+      document.getElementById('p_cw').textContent = cw;
+      document.getElementById('p_en').textContent = p.english + (p.id_added ? '  (' + p.id_note + ')' : '') +
+        (p.skipped ? '  (cannot send in Morse: ' + p.skipped + ')' : '');
+    }).catch(() => {});
+  }
+  function useText(text, literal) {
+    const t = document.getElementById('typed');
+    t.value = text;
+    document.getElementById('literal').checked = !!literal;
+    showPreview(text, !!literal);
+    t.focus();
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.custom) { document.getElementById('typed').focus(); return; }
+    if (b.dataset.burst) {
+      const p = replyCache.get(Number(b.dataset.burst));
+      if (p) useText(p.replies[Number(b.dataset.i)].cw, true);  // suggested replies are already CW
+    }
+  });
+
   function renderBursts() {
     const tb = document.getElementById('bursts');
     const list = Array.from(bursts.values()).sort((a, b) => b.id - a.id);
     document.getElementById('count').textContent = list.length;
     tb.innerHTML = list.map(b =>
-      '<tr><td class="meta">' + esc(b.time_local) + '</td>' +
+      '<tr><td class="meta">' + esc(b.time_zone || b.time_local) + '<br>' + esc(b.time_utc || '') + '</td>' +
       '<td class="meta">' + Math.round(b.tone_hz) + ' Hz<br>' + b.wpm.toFixed(0) + ' WPM</td>' +
-      '<td class="raw mono">' + esc(b.raw_text) + '</td>' +
-      '<td class="llm mono">' + llmCell(b) + '</td></tr>').join('');
+      '<td class="raw mono">' + esc(b.raw_text) + (b.marked_text && b.marked_text !== b.raw_text ? '<br><span class="muted" style="font-size:12px">unsure: </span>' + esc(b.marked_text) : '') + '<br><audio controls preload="none" src="api/audio?id=' + b.id + '" style="height:28px; max-width:220px"></audio></td>' +
+      '<td class="llm mono">' + llmCell(b) + '</td>' +
+      '<td class="sugg">' + suggCell(b) + '</td></tr>').join('');
   }
 
   function setStatus(s) {
@@ -177,7 +319,8 @@
     if (!list.length) { el.innerHTML = '<span class="muted">nothing being copied</span>'; return; }
     el.innerHTML = list.map(l =>
       '<div class="row"><span class="tag"><span class="dot' + (l.sending ? ' on' : '') + '"></span>' +
-      Math.round(l.tone_hz) + ' Hz · ' + l.wpm.toFixed(0) + ' WPM</span><span>' + esc(l.text) + '</span></div>').join('');
+      Math.round(l.tone_hz) + ' Hz · ' + l.wpm.toFixed(0) + ' WPM</span><span>' + esc(l.text) +
+      (l.marked && l.marked !== l.text ? ' <span class="muted">(unsure: ' + esc(l.marked) + ')</span>' : '') + '</span></div>').join('');
   }
 
   function loadBursts() {
@@ -196,8 +339,222 @@
     es.addEventListener('live', e => setLive(JSON.parse(e.data)));
     es.addEventListener('status', e => setStatus(JSON.parse(e.data)));
     es.addEventListener('burst', e => { const b = JSON.parse(e.data); bursts.set(b.id, b); renderBursts(); });
+    es.addEventListener('alert', e => showAlert(JSON.parse(e.data)));
   }
 
+  document.getElementById('previewbtn').addEventListener('click', () => {
+    showPreview(document.getElementById('typed').value, document.getElementById('literal').checked);
+  });
+  document.getElementById('typed').addEventListener('input', () => {
+    showPreview(document.getElementById('typed').value, document.getElementById('literal').checked);
+  });
+  document.getElementById('addid').addEventListener('change', () => {
+    showPreview(document.getElementById('typed').value, document.getElementById('literal').checked);
+  });
+  fetch('api/station').then(r => r.json()).then(st => {
+    document.getElementById('call').textContent = st.callsign || 'not set';
+    document.getElementById('stationinfo').textContent =
+      'Your station: call sign ' + (st.callsign || 'not set') + ', name ' + (st.name || 'not set') +
+      ', location ' + (st.qth || 'not set') + ', sending speed ' + st.wpm + ' WPM' +
+      (st.config_loaded ? '' : ' (no config file found)');
+    const tp = document.getElementById('txpill');
+    tp.textContent = st.tx_enabled ? 'sending enabled, but web sending is not connected' : 'sending off';
+  }).catch(() => {});
+
+
+  // ---------------- Phase 3 UI ----------------
+  let rigFreq = null, rigMode = '';
+  function fmtHz(hz) { return (hz / 1e6).toFixed(4) + ' MHz (' + Math.round(hz) + ' Hz)'; }
+  function updateScale() {
+    const sc = document.getElementById('scale');
+    sc.innerHTML = '';
+    for (let f = 0; f <= maxHz; f += 500) {
+      const s = document.createElement('span');
+      if (rigFreq && rigMode.indexOf('CW') === 0) {
+        const rf = rigMode === 'CWR' ? rigFreq - f : rigFreq + f;
+        s.textContent = (rf / 1e6).toFixed(4) + ' MHz';
+        s.title = f + ' Hz audio';
+      } else {
+        s.textContent = f + ' Hz';
+      }
+      sc.appendChild(s);
+    }
+  }
+  function showRig(r) {
+    const st = document.getElementById('rigstatus');
+    st.textContent = r.connected ? r.status + (r.device ? ' on ' + r.device : '') : (r.status || 'Radio not connected');
+    st.className = r.connected ? '' : 'warn';
+    document.getElementById('rigfreq').textContent = r.connected && r.freq_hz ? fmtHz(r.freq_hz) : '— (radio not connected)';
+    document.getElementById('rigmode').textContent = r.connected && r.mode ? r.mode + (r.passband_hz ? ' (' + r.passband_hz + ' Hz)' : '') : '—';
+    rigFreq = r.connected && r.freq_hz ? r.freq_hz : null;
+    rigMode = r.connected ? (r.mode || '') : '';
+    updateScale();
+    const c = document.getElementById('rigcontrols');
+    const names = {AF:'Volume (AF)', RF:'RF gain', CWPITCH:'CW pitch (Hz)', IF:'IF shift (Hz)', AGC:'AGC', NB:'Noise blanker', NR:'Noise reduction', ANF:'Auto notch'};
+    let h = '';
+    Object.keys(r.controls || {}).forEach(k => {
+      h += '<label>' + (names[k] || k) + ' <input data-ctl="' + k + '" type="number" step="any" value="' + r.controls[k] + '" style="width:6em"></label>';
+    });
+    if (h) h += '<button type="button" id="ctlset">Set receive controls</button>';
+    if (c.dataset.h !== h) { c.innerHTML = h; c.dataset.h = h; }
+  }
+  function pollRig() { fetch('api/rig').then(r => r.json()).then(showRig).catch(() => {}); }
+  setInterval(pollRig, 2000);
+  pollRig();
+  function loadModels() {
+    const q = document.getElementById('modelsearch').value;
+    fetch('api/rig/models?q=' + encodeURIComponent(q)).then(r => r.json()).then(list => {
+      const sel = document.getElementById('modellist');
+      sel.innerHTML = list.map(m => '<option value="' + m.model + '">' + esc(m.model + ' ' + m.mfg + ' ' + m.name) + '</option>').join('');
+      const f = list.find(m => /FTDX-10$/.test(m.name));
+      if (f && !q) sel.value = f.model;
+    }).catch(() => {});
+  }
+  document.getElementById('modelsearch').addEventListener('input', loadModels);
+  loadModels();
+  document.getElementById('rigconnect').addEventListener('click', () => {
+    const m = document.getElementById('modellist').value;
+    const d = document.getElementById('rigport').value;
+    const b = document.getElementById('rigbaud').value;
+    fetch('api/rig/connect?model=' + encodeURIComponent(m) + '&device=' + encodeURIComponent(d) + '&baud=' + encodeURIComponent(b || '0') + '&save=1')
+      .then(r => r.json()).then(j => { showRig(j.rig); document.getElementById('rigmsg').textContent = j.ok ? 'Connected and saved in the config.' : j.error; });
+  });
+  document.getElementById('rigset').addEventListener('click', () => {
+    const f = document.getElementById('setfreq').value;
+    const m = document.getElementById('setmode').value;
+    fetch('api/rig/set?freq=' + encodeURIComponent(f) + '&mode=' + encodeURIComponent(m)).then(r => r.json()).then(j => {
+      document.getElementById('rigmsg').textContent = j.ok ? 'Radio set.' : j.error;
+      pollRig();
+    });
+  });
+  document.getElementById('rigcontrols').addEventListener('click', e => {
+    if (e.target.id !== 'ctlset') return;
+    let q = [];
+    document.querySelectorAll('#rigcontrols input[data-ctl]').forEach(i => q.push(i.dataset.ctl + '=' + encodeURIComponent(i.value)));
+    fetch('api/rig/set?' + q.join('&')).then(r => r.json()).then(j => {
+      document.getElementById('rigmsg').textContent = j.ok ? 'Receive controls set.' : j.error;
+      pollRig();
+    });
+  });
+  document.getElementById('rigdetect').addEventListener('click', () => {
+    const out = document.getElementById('detectout');
+    out.textContent = 'Looking for a radio…';
+    const m = document.getElementById('modellist').value;
+    fetch('api/rig/detect').then(r => r.json()).then(j => {
+      let h = esc(j.message);
+      if (j.matches.length) {
+        h += '<div class="replies">' + j.matches.map(x => '<button type="button" data-detect-model="' + x.model + '" data-detect-port="' + esc(x.port) + '" data-detect-baud="' + x.baud + '">Use ' + esc(x.name) + ' on ' + esc(x.port) + '<span class="en">heard frequency ' + Math.round(x.freq_hz) + ' Hz' + (x.id_confirmed ? ', ID ' + esc(x.id) : '') + (x.baud ? ', ' + x.baud + ' baud' : '') + '</span></button>').join('') + '</div>';
+      }
+      out.innerHTML = h;
+    }).catch(() => { out.textContent = 'Detection failed.'; });
+  });
+  document.getElementById('detectout').addEventListener('click', e => {
+    const b = e.target.closest('button[data-detect-model]');
+    if (!b) return;
+    fetch('api/rig/connect?model=' + b.dataset.detectModel + '&device=' + encodeURIComponent(b.dataset.detectPort) + '&baud=' + b.dataset.detectBaud + '&save=1')
+      .then(r => r.json()).then(j => { showRig(j.rig); document.getElementById('rigmsg').textContent = j.ok ? 'Connected and saved in the config.' : j.error; });
+  });
+
+  function loadCq() {
+    fetch('api/cq').then(r => r.json()).then(j => {
+      const b = document.getElementById('cqbtn');
+      if (j.ok) { b.dataset.cw = j.cw; document.getElementById('cqcw').textContent = j.cw; b.disabled = false; }
+      else { document.getElementById('cqcw').textContent = j.error; b.dataset.cw = ''; }
+    });
+  }
+  document.getElementById('cqbtn').addEventListener('click', () => {
+    const cw = document.getElementById('cqbtn').dataset.cw;
+    if (cw) useText(cw, true);
+    else loadCq();
+  });
+  loadCq();
+
+  function loadMacros() {
+    fetch('api/macros').then(r => r.json()).then(list => {
+      document.getElementById('macros').innerHTML = list.map(m =>
+        '<button type="button" data-macro="' + esc(m.text) + '">' + esc(m.label) + '<span class="cw">' + esc(m.cw) + '</span></button>' +
+        '<button type="button" data-macro-del="' + m.id + '" title="Delete">✕</button>').join('') || '<span class="muted">no saved messages yet</span>';
+    });
+  }
+  document.getElementById('macros').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.macro !== undefined) useText(b.dataset.macro, false);
+    if (b.dataset.macroDel) fetch('api/macros/delete?id=' + b.dataset.macroDel).then(loadMacros);
+  });
+  document.getElementById('macroadd').addEventListener('click', () => {
+    const l = document.getElementById('macrolabel').value, t = document.getElementById('macrotext').value;
+    if (!t) return;
+    fetch('api/macros/add?label=' + encodeURIComponent(l) + '&text=' + encodeURIComponent(t)).then(() => {
+      document.getElementById('macrotext').value = '';
+      loadMacros();
+    });
+  });
+  loadMacros();
+
+  document.getElementById('preparebtn').addEventListener('click', () => {
+    const t = document.getElementById('typed').value;
+    const lit = document.getElementById('literal').checked ? '&literal=1' : '';
+    const id = document.getElementById('addid').checked ? '&add_id=1' : '';
+    fetch('api/send/prepare?text=' + encodeURIComponent(t) + lit + id).then(r => r.json()).then(j => {
+      document.getElementById('prepareresult').textContent = j.result + ' Speed ' + j.wpm + ' WPM (' + j.wpm_source + ').';
+      loadLog();
+    });
+  });
+
+  function loadLog() {
+    fetch('api/log?limit=200').then(r => r.json()).then(list => {
+      document.getElementById('logrows').innerHTML = list.slice().reverse().map(e =>
+        '<tr><td class="meta">' + esc(e.time_local) + '</td><td class="meta">' + esc(e.time_utc) + '</td>' +
+        '<td class="meta">' + (e.direction === 'rx' ? 'received' : 'to send') + (e.other_call ? '<br>' + esc(e.other_call) : '') + '</td>' +
+        '<td class="meta">' + esc(e.status.replace(/_/g, ' ')) + '</td>' +
+        '<td class="mono">' + (e.typed ? '<span class="muted">typed: </span>' + esc(e.typed) + '<br>' : '') +
+        esc(e.text) + (e.english && e.english !== e.text ? '<br><span class="muted">' + esc(e.english) + '</span>' : '') +
+        (e.note ? '<br><span class="muted">' + esc(e.note) + '</span>' : '') + '</td></tr>').join('');
+    }).catch(() => {});
+  }
+  loadLog();
+  setInterval(loadLog, 5000);
+  document.getElementById('exportbtn').addEventListener('click', () => { window.location = 'api/log/export'; });
+  function showTz(j) {
+    document.getElementById('tznow').textContent = 'Time zone ' + j.timezone + ': ' + j.local + ' · ' + j.utc;
+    if (!document.getElementById('tzinput').value) document.getElementById('tzinput').value = j.timezone;
+  }
+  fetch('api/timezone').then(r => r.json()).then(showTz).catch(() => {});
+  document.getElementById('tzbtn').addEventListener('click', () => {
+    fetch('api/timezone?tz=' + encodeURIComponent(document.getElementById('tzinput').value)).then(r => r.json()).then(j => {
+      if (!j.ok) { document.getElementById('tznow').textContent = j.error; return; }
+      showTz(j); loadLog(); loadBursts();
+    });
+  });
+
+  const glossary = [['CQ','calling any station'],['DE','from'],['K','over (go ahead)'],['KN','over, only the station called'],
+    ['SK','end of contact'],['AR','end of message'],['R','received'],['TNX','thanks'],['TU','thank you'],['FER','for'],['UR','your'],
+    ['RST','signal report (readability, strength, tone)'],['599','a very good signal report'],['NAME','my name is'],['QTH','my location is'],
+    ['HW?','how are you copying?'],['73','best regards'],['88','love and kisses'],['GM','good morning'],['GE','good evening'],['GN','good night'],
+    ['PSE','please'],['AGN','again (please repeat)'],['ES','and'],['HR','here'],['WX','weather'],['PWR','power'],['ANT','antenna'],
+    ['QRZ','who is calling me?'],['QSL','I confirm receipt'],['QRM','interference from other stations'],['QRN','static noise'],
+    ['QSB','fading signal'],['QRP','low power'],['QRS','send slower'],['QRQ','send faster'],['BK','back to you']];
+  document.getElementById('glossary').innerHTML = glossary.map(g => '<div><b>' + esc(g[0]) + '</b> = ' + esc(g[1]) + '</div>').join('');
+
+  let alertTimer = null;
+  function showAlert(a) {
+    const el = document.getElementById('alertbar');
+    el.style.display = 'block';
+    el.textContent = 'Alert: ' + a.reason + ': ' + a.raw;
+    document.title = '! ' + a.reason + ' - DoomsdayCW';
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      osc.frequency.value = 880;
+      osc.connect(ctx.destination);
+      osc.start();
+      setTimeout(() => { osc.stop(); ctx.close(); }, 400);
+    } catch (e) {}
+    if (window.Notification && Notification.permission === 'granted') new Notification('DoomsdayCW', {body: a.reason + ': ' + a.raw});
+    clearTimeout(alertTimer);
+    alertTimer = setTimeout(() => { el.style.display = 'none'; document.title = 'DoomsdayCW'; }, 60000);
+  }
   window.addEventListener('resize', resize);
   fetch('api/status').then(r => r.json()).then(s => { setStatus(s); resize(); }).catch(() => resize());
   loadBursts();

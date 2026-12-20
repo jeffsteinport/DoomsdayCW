@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(DoomsdayCW VERSION 0.2.0 DESCRIPTION "Offline CW appliance for ham radio" LANGUAGES CXX)
+project(DoomsdayCW VERSION 0.3.0 DESCRIPTION "Offline CW appliance for ham radio" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -80,6 +80,20 @@ elseif(DCW_LLAMA_PREBUILT_DIR)
 endif()
 
 if(SQLite3_FOUND)
+# ---------------------------------------------------------------------------
+# Phase 3: Hamlib CAT control, DTR/RTS keyer, beginner keyboard sending
+# ---------------------------------------------------------------------------
+option(DCW_HAMLIB "Build Hamlib CAT support" ON)
+set(DCW_HAVE_HAMLIB FALSE)
+if(DCW_HAMLIB)
+  find_path(HAMLIB_INCLUDE_DIR hamlib/rig.h)
+  find_library(HAMLIB_LIBRARY hamlib)
+  if(HAMLIB_INCLUDE_DIR AND HAMLIB_LIBRARY)
+    set(DCW_HAVE_HAMLIB TRUE)
+  endif()
+endif()
+
+
   # Embed web/index.html into the binary.
   set(DCW_WEB_HTML ${CMAKE_CURRENT_SOURCE_DIR}/web/index.html)
   set(DCW_WEB_HDR ${CMAKE_CURRENT_BINARY_DIR}/generated/web_index.hpp)
@@ -91,10 +105,18 @@ if(SQLite3_FOUND)
     VERBATIM)
 
   add_executable(dcw-station tools/dcw-station.cpp src/store.cpp src/llm.cpp src/http_server.cpp
+                 src/sendtext.cpp src/config.cpp src/replies.cpp src/stationid.cpp src/tz.cpp src/txgate.cpp
+                 src/cat.cpp src/detect.cpp src/keyer.cpp
                  ${DCW_WEB_HDR})
   target_include_directories(dcw-station PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${SQLite3_INCLUDE_DIRS})
   target_link_libraries(dcw-station PRIVATE dcw_core ${SQLite3_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
   target_compile_options(dcw-station PRIVATE -Wall -Wextra -Wpedantic)
+
+  if(DCW_HAVE_HAMLIB)
+    target_compile_definitions(dcw-station PRIVATE DCW_WITH_HAMLIB)
+    target_include_directories(dcw-station PRIVATE ${HAMLIB_INCLUDE_DIR})
+    target_link_libraries(dcw-station PRIVATE ${HAMLIB_LIBRARY})
+  endif()
 
   if(DCW_ALSA AND ALSA_INCLUDE_DIR AND ALSA_LIBRARY)
     target_compile_definitions(dcw-station PRIVATE DCW_WITH_ALSA)
@@ -121,6 +143,24 @@ else()
   message(STATUS "SQLite3 development files not found: dcw-station will not be built")
 endif()
 
+
+add_library(dcw_tx STATIC src/txgate.cpp src/sendtext.cpp src/keyer.cpp src/cat.cpp src/config.cpp src/replies.cpp src/stationid.cpp src/tz.cpp src/detect.cpp src/llm.cpp)
+target_include_directories(dcw_tx PUBLIC src)
+target_compile_options(dcw_tx PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(dcw_tx PRIVATE dcw_core)
+if(DCW_HAVE_HAMLIB)
+  target_compile_definitions(dcw_tx PRIVATE DCW_WITH_HAMLIB)
+  target_include_directories(dcw_tx PUBLIC ${HAMLIB_INCLUDE_DIR})
+  target_link_libraries(dcw_tx PUBLIC ${HAMLIB_LIBRARY})
+  message(STATUS "Hamlib CAT: enabled")
+else()
+  message(STATUS "Hamlib CAT: disabled (libhamlib development files not found)")
+endif()
+
+add_executable(dcw-rig tools/dcw-rig.cpp)
+target_link_libraries(dcw-rig PRIVATE dcw_tx dcw_core Threads::Threads)
+target_compile_options(dcw-rig PRIVATE -Wall -Wextra -Wpedantic)
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(dcw-tests tests/test_decode.cpp)
@@ -132,14 +172,20 @@ if(BUILD_TESTING)
   add_test(NAME streaming_decode COMMAND dcw-stream-tests)
 
   if(SQLite3_FOUND)
-    add_executable(dcw-store-tests tests/test_store.cpp src/store.cpp)
+    add_executable(dcw-store-tests tests/test_store.cpp src/store.cpp src/tz.cpp)
     target_include_directories(dcw-store-tests PRIVATE ${SQLite3_INCLUDE_DIRS})
     target_link_libraries(dcw-store-tests PRIVATE dcw_core ${SQLite3_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS})
     add_test(NAME storage COMMAND dcw-store-tests)
   endif()
+
+  add_executable(dcw-rig-tests tests/test_rig.cpp)
+  target_link_libraries(dcw-rig-tests PRIVATE dcw_tx dcw_core Threads::Threads)
+  add_test(NAME rig_cat_keyer_send COMMAND dcw-rig-tests)
+  set_tests_properties(rig_cat_keyer_send PROPERTIES TIMEOUT 300)
 endif()
 
 install(TARGETS dcw-gen dcw-decode RUNTIME DESTINATION bin)
 if(TARGET dcw-station)
   install(TARGETS dcw-station RUNTIME DESTINATION bin)
 endif()
+install(TARGETS dcw-rig RUNTIME DESTINATION bin)

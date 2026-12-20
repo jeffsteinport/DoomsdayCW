@@ -430,6 +430,7 @@ void deglitch(std::vector<Run>& runs, double min_s) {
 // ---------------------------------------------------------------------------
 struct TimingResult {
     std::string text;
+    std::string marked;  // text with uncertain characters followed by "?"
     double wpm = 0;
     std::vector<SpeedSegment> segments;
     int elements = 0;
@@ -546,7 +547,7 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
     // with none.
 
     // Each emitted character carries a time and the dit estimate at that time.
-    struct Sym { double t; double dit; std::string text; bool space_before; };
+    struct Sym { double t; double dit; std::string text; bool space_before; bool unsure = false; };
     std::vector<Sym> syms;
 
     double dit = dit0;
@@ -556,12 +557,19 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
     std::vector<double> dit_hist;
     double fit_sum = 0;
     int fit_n = 0;
+    // Uncertain timing: an element whose length is close to the dit/dah
+    // boundary (2 dits), or a gap close to the boundary between a character
+    // gap and a word gap (5 dits) or between an element gap and a character
+    // gap (2 dits). The decoder still chooses, but marks the character.
+    bool char_unsure = false;
+    auto near = [](double u, double b, double tol) { return std::fabs(u - b) < tol; };
 
     auto flush = [&](double t_end) {
         if (pattern.empty()) return;
         std::string txt = morse_text(pattern);
         if (txt.empty()) { txt = "*"; res.unknown++; }  // undecodable pattern
-        syms.push_back({char_start, dit, txt, pending_space});
+        syms.push_back({char_start, dit, txt, pending_space, char_unsure || txt == "*"});
+        char_unsure = false;
         pending_space = false;
         pattern.clear();
         (void)t_end;
@@ -593,6 +601,7 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
             fit_sum += std::min(u >= 2.0 ? std::fabs(u - 3) / 3 : std::fabs(u - 1), 1.0);
             ++fit_n;
             bool dash = u >= 2.0;
+            if (near(u, 2.0, 0.35)) char_unsure = true;
             pattern.push_back(dash ? '-' : '.');
             res.elements++;
             // Adapt the dit estimate towards this element.
@@ -647,6 +656,8 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
                 fit_sum += std::min(best, 1.0);
                 ++fit_n;
             }
+            if (near(ug, 2.0, 0.3)) char_unsure = true;       // element or character gap
+            if (ug >= 2.0 && near(ug, 5.0, 0.6)) char_unsure = true;  // character or word gap
             if (ug < 2.0) {
                 // intra-character gap
                 if (u > 0.4) {
@@ -681,6 +692,13 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
         text += s.text;
     }
     res.text = text;
+    std::string marked;
+    for (auto& s : syms) {
+        if (s.space_before && !marked.empty()) marked += ' ';
+        marked += s.text;
+        if (s.unsure && s.text != "*") marked += '?';
+    }
+    res.marked = marked;
     res.fit_error = fit_n ? fit_sum / fit_n : 1e9;
     if (debug_on()) std::fprintf(stderr, "fit error %.3f unknown %d/%d\n", res.fit_error, res.unknown, int(syms.size()));
     std::vector<double> dh = dit_hist;
@@ -847,6 +865,7 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
 
         DecodedChannel dc;
         dc.text = t.text;
+        dc.marked_text = t.marked;
         dc.wpm = t.wpm;
         dc.snr_db = contrast;
         dc.segments = t.segments;

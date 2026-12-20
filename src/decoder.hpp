@@ -54,6 +54,7 @@ struct DecodedChannel {
     double wpm = 0;            ///< overall estimated speed (median dit)
     double snr_db = 0;         ///< estimated on/off contrast
     std::string text;          ///< raw decoded CW text
+    std::string marked_text;   ///< same text, with '?' after characters whose timing was uncertain
     std::vector<SpeedSegment> segments;  ///< speed-tracked pieces, in time order
 };
 

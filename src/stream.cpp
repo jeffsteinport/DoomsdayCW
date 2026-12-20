@@ -219,6 +219,7 @@ struct StreamDecoder::Impl {
         double wpm = 15;
         double snr = 0;
         std::string text;
+        std::string marked;
         double start_s = 0;
         double last_on_s = 0;
         bool sending = false;
@@ -262,6 +263,7 @@ struct StreamDecoder::Impl {
         b.start_s = tr.start_s;
         b.end_s = tr.last_on_s;
         b.raw_text = trim(tr.text);
+        b.marked_text = trim(tr.marked.empty() ? tr.text : tr.marked);
         return b;
     }
 
@@ -269,9 +271,9 @@ struct StreamDecoder::Impl {
     void update(std::vector<Burst>& completed, bool& changed) {
         DecodeResult r = decode_cw(buf, prate, opt.decoder);
 
-        struct Seen { double tone, wpm, snr; std::string text; };
+        struct Seen { double tone, wpm, snr; std::string text; std::string marked; };
         std::vector<Seen> seen;
-        for (const auto& c : r.channels) seen.push_back({c.tone_hz, c.wpm, c.snr_db, c.text});
+        for (const auto& c : r.channels) seen.push_back({c.tone_hz, c.wpm, c.snr_db, c.text, c.marked_text});
 
         for (const auto& s : seen) {
             // Find the closest track within 60 Hz.
@@ -289,6 +291,7 @@ struct StreamDecoder::Impl {
                         best->reported_until_s = -1;
                         best->id = next_id++;
                         best->text = trim(s.text);
+                        best->marked = trim(s.marked);
                         best->wpm = s.wpm > 0 ? s.wpm : best->wpm;
                         best->snr = s.snr;
                         best->start_s = a.first_on_s;
@@ -301,6 +304,7 @@ struct StreamDecoder::Impl {
                 std::string nt = trim(s.text);
                 if (nt != best->text) changed = true;
                 best->text = nt;
+                best->marked = trim(s.marked);
                 best->tone = 0.7 * best->tone + 0.3 * s.tone;
                 if (s.wpm > 0) best->wpm = s.wpm;
                 best->snr = s.snr;
@@ -316,6 +320,7 @@ struct StreamDecoder::Impl {
             t.wpm = s.wpm > 0 ? s.wpm : 15;
             t.snr = s.snr;
             t.text = trim(s.text);
+            t.marked = trim(s.marked);
             t.start_s = a.first_on_s >= 0 ? a.first_on_s : buf_t0();
             t.last_on_s = a.last_on_s >= 0 ? a.last_on_s : now();
             t.sending = a.on_now;
@@ -388,6 +393,7 @@ struct StreamDecoder::Impl {
             l.snr_db = t.snr;
             l.start_s = t.start_s;
             l.text = trim(t.text);
+            l.marked = trim(t.marked.empty() ? t.text : t.marked);
             l.sending = t.sending;
             v.push_back(l);
         }

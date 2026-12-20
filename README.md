@@ -6,7 +6,7 @@ It is meant to run without the internet, including on battery backup. Anyone sho
 
 The software is written in C++ and targets Debian on both x86_64 and ARM64, including mini PCs and the Raspberry Pi 4 and 5. It supports interactive keyboard-to-CW operation and unattended listening.
 
-Decoded CW is always shown as received. A small local language model can clean up and translate completed transmissions, and that result is shown alongside the raw decode, not in place of it. A local web interface is planned so the station can be used from the computer's own screen or from a phone or tablet on the local network.
+Decoded CW is always shown as received. A small local language model can clean up and translate completed transmissions, and that result is shown alongside the raw decode, not in place of it. A local web interface lets the station be used from the computer's own screen or from a phone or tablet on the local network.
 
 Store-and-forward relay is part of the design, with a hard transmit lockout so the station can be kept from sending.
 
@@ -229,6 +229,146 @@ my location is Denver. I'm over." That model text is no longer displayed.
 The table expansion is word by word, so it reads a little stiffly, and an
 abbreviation that is not in the table stays as it was sent.
 
+## Phase 3: radio control, keyboard sending and station features
+
+Phase 3 adds Hamlib CAT radio control, a DTR/RTS serial CW keyer, keyboard
+sending for beginners, a station config file, suggested replies, a contact
+log, and radio detection. The planned live test on the Debian Dell desktop
+with a Yaesu FTdx10 has **not** been done yet. Phase 3 was tested with
+Hamlib's dummy rig, a simulated FTdx10 CAT responder on a pseudo-terminal,
+recorded keying line changes, and a pseudo-terminal with simulated modem
+control lines.
+
+### Sending is off by default
+
+Nothing keys or transmits unless sending is explicitly enabled with
+`--enable-tx`. Without it, `dcw-rig send` only shows what would be sent, and
+PTT on is refused. PTT off is always allowed. The web page never keys a
+radio: it prepares and logs messages only. A prepared message is marked as
+held if another station is sending on the channel (listen before transmit).
+The hard transmit lockout is planned for Phase 4.
+
+
+### Build Phase 3
+
+```sh
+sudo apt install libhamlib-dev
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+```
+
+This also builds `build/dcw-rig`. If Hamlib is not found, the programs still
+build, and radio control reports that it is unavailable.
+
+### Station configuration
+
+Settings are read from `~/.config/doomsdaycw/config` (or
+`$XDG_CONFIG_HOME/doomsdaycw/config`). Use `--config FILE` to choose another
+file. One `key = value` per line; lines starting with `#` are comments.
+
+```
+callsign = K2ABC
+name = Jeff
+qth = Grand Rapids
+wpm = 18
+timezone = America/Detroit
+rig_model = 1042
+rig_device = /dev/ttyUSB0
+rig_baud = 38400
+```
+
+- `callsign`, `name`, `qth`: used in suggested replies, the CQ message and
+  the send preview. If no call sign is set, none is invented.
+- `wpm`: default sending speed. The preview uses the speed of the last
+  decoded station when one has been heard.
+- `timezone`: local time zone for display, for example `America/Detroit`.
+  UTC is always shown as well.
+- `rig_model`, `rig_device`, `rig_baud`: the radio chosen in the web UI or by
+  detection.
+
+`dcw-rig config` prints the settings in use.
+
+### Keyboard sending
+
+```sh
+dcw-rig preview "thanks for the call, my name is Jeff"
+dcw-rig send --wpm 18 --key-device /dev/ttyUSB1 --key-line dtr "CQ CQ DE K2ABC K"
+```
+
+Typed English is turned into the usual CW abbreviations with a fixed table.
+Ordinary words that have no abbreviation are sent spelled out, so free
+conversation such as emergency or news messages works. The preview shows
+what was typed, what will be sent, and the plain-English reading.
+`--literal` sends text that is already CW abbreviations. `--add-id` adds
+`DE <call sign>`, and a message that ends a contact gets the call sign
+before the final `SK` or `CL`. A timed automatic identification every 10
+minutes is not implemented yet.
+
+`dcw-rig send` drives DTR or RTS on the keying serial port with standard
+Morse timing. Use `--dry-run --record FILE` to record the planned line
+changes without opening a port.
+
+### Radio control (Hamlib CAT)
+
+```sh
+dcw-rig models ftdx          # list Hamlib models
+dcw-rig cat --model ftdx10 --rig-device /dev/ttyUSB0 --status
+dcw-rig cat --model dummy --set-freq 14060000 --set-mode CW
+```
+
+The web UI shows the radio's frequency and mode, or says the radio is not
+connected. It can set frequency and mode, and the receive controls AF, RF,
+CW pitch, IF shift, AGC, noise blanker, noise reduction and auto notch when
+the radio supports them. If the radio is lost, the page says so and does not
+pretend a setting was changed. When the radio is connected and in CW, the
+audio waterfall scale is labelled with radio frequencies from the dial
+frequency. There is no band-scanning waterfall.
+
+### Radio list and auto-detect
+
+The web UI lists all Hamlib radio models with a search box, so the operator
+can pick the model, enter the port and baud, and connect. **Auto-detect
+radio** looks at `/dev/serial/by-id`, `/dev/ttyUSB*` and `/dev/ttyACM*`,
+listens at likely CAT speeds, and asks radios that answer for their
+frequency and ID with read-only queries. It never turns on PTT or keys.
+Detection tries the FTdx10 first, then other Yaesu, Kenwood, Elecraft and
+Icom models. When a Yaesu radio reports its model ID, that ID names the
+model. If more than one match is possible, the page lists the candidates and
+the operator chooses one. The chosen model, port and baud are saved in the
+station config. If no port is found or nothing answers, the page says so.
+
+Detection is not completely passive: before listening, it sends the
+read-only queries `ID;`, `FA;` and the CI-V read-frequency command, and
+Hamlib's open sequence can send `AI0;` (auto-information off) to a Yaesu
+radio.
+
+### Web UI station features
+
+- Suggested replies after each completed received message, with a plain
+  English label and the CW that would be sent. Pressing one only fills the
+  preview. A custom message can always be typed instead.
+- **Call anyone (CQ)** prepares `CQ CQ CQ DE <call> <call> K`.
+- Saved custom message buttons.
+- Alert when a decoded message contains CQ or the configured call sign.
+- Letters the decoder is unsure of are marked with `?` after the letter. The
+  raw decoded text is still shown.
+- Replay of received audio clips saved locally.
+- Contact log with local time and UTC, and export to CSV.
+- A glossary of common CW abbreviations.
+
+### Phase 3 limitations
+
+- Not tested on a real radio, serial adapter or the Dell desktop.
+- Pseudo-terminals do not support modem control lines, so DTR/RTS keying was
+  tested with recorded line changes and simulated modem lines.
+- The web page does not key. Keying is done by `dcw-rig send` with
+  `--enable-tx`.
+- Automatic identification on a 10-minute timer is not implemented.
+- Receive control values are read once when the radio connects. A control
+  the radio does not answer is not shown.
+- Auto-detect tries a list of likely models, not every Hamlib model. Other
+  radios can still be chosen by hand from the list.
+
 ### Sending later
 
 Phase 2 does not transmit. Later keyboard sending must let a beginner type
@@ -263,7 +403,16 @@ src/store.*       Phase 2 SQLite burst log
 src/llm.*         Phase 2 in-process llama.cpp worker
 src/http_server.* Phase 2 embedded HTTP server with Server-Sent Events
 web/index.html    Phase 2 web UI, embedded in dcw-station
-tools/            dcw-gen, dcw-decode and dcw-station command-line tools
+tools/            dcw-gen, dcw-decode, dcw-station and dcw-rig command-line tools
+src/cat.*         Phase 3 Hamlib CAT radio control
+src/detect.*      Phase 3 radio detection
+src/keyer.*       Phase 3 DTR/RTS CW keyer
+src/sendtext.*    Phase 3 English to CW abbreviations for sending
+src/config.*      Phase 3 station configuration
+src/replies.*     Phase 3 suggested replies
+src/stationid.*   Phase 3 station identification planning
+src/txgate.*      Phase 3 sending enable gate
+src/tz.*          Phase 3 time zone display
 tests/            automated accuracy, streaming and storage tests
 ```
 
@@ -278,10 +427,14 @@ These are the libraries whose code the built programs use. The FFT, WAV reader, 
 | [GNU C Library](https://www.gnu.org/software/libc/) | C library and math library | [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html), with some files under other licenses |
 | [libstdc++](https://gcc.gnu.org/onlinedocs/libstdc++/) | C++ standard library | [GPL 3 or later](https://www.gnu.org/licenses/gpl-3.0.html) with the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html) |
 | [libgcc](https://gcc.gnu.org/) | GCC runtime support | [GPL 3 or later](https://www.gnu.org/licenses/gpl-3.0.html) with the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html) |
-| [SQLite](https://www.sqlite.org/) | Phase 2 log of decoded bursts | [Public domain](https://www.sqlite.org/copyright.html) |
+| [SQLite](https://www.sqlite.org/) | Phase 2 log of decoded bursts and the Phase 3 contact log and saved messages | [Public domain](https://www.sqlite.org/copyright.html) |
 | [ALSA library (libasound)](https://www.alsa-project.org/) | Phase 2 audio capture | [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) and ggml | Phase 2 local language model, linked into dcw-station | [MIT](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE) |
 | [libgomp](https://gcc.gnu.org/onlinedocs/libgomp/) | OpenMP runtime used by ggml | [GPL 3 or later](https://www.gnu.org/licenses/gpl-3.0.html) with the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html) |
+| [Hamlib](http://www.hamlib.org) (libhamlib) | Phase 3 radio control (CAT) and radio detection | [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) |
+| [libusb](https://libusb.info/) | used by libhamlib | [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) |
+| [libudev](https://www.freedesktop.org/software/systemd/man/libudev.html) | used by libhamlib | [LGPL 2.1 or later](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) |
+| [libcap](https://sites.google.com/site/fullycapable/) | used by libhamlib | [BSD 3-clause](https://opensource.org/license/bsd-3-clause) or [GPL 2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) |
 
 ## License
 

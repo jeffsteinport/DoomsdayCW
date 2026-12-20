@@ -36,10 +36,31 @@ struct BurstRecord {
     double snr_db = 0;
     std::string source;         ///< e.g. "wav:file.wav" or "alsa:default"
     std::string raw_text;       ///< raw decoded CW, always kept
+    std::string marked_text;    ///< raw text with '?' after uncertain characters (Phase 3)
     std::string llm_status;     ///< pending | done | unavailable | error | skipped
     std::string llm_text;       ///< model output (cleaned / translated), may be empty
     std::string llm_model;      ///< model file name used
     double llm_seconds = 0;     ///< time the model took
+};
+
+/// One line of the contact log.
+struct ContactEntry {
+    int64_t id = 0;
+    int64_t time_utc_ms = 0;
+    std::string direction;   ///< rx | tx
+    std::string status;      ///< received | sent | not_sent | dry_run | failed | aborted
+    std::string other_call;  ///< other station's call sign if known, else empty
+    std::string typed;       ///< what the operator typed (tx) or empty
+    std::string text;        ///< raw decoded CW (rx) or CW text sent/prepared (tx)
+    std::string english;     ///< plain-English rendering
+    int64_t burst_id = 0;    ///< bursts.id for received entries, else 0
+    std::string note;
+};
+
+struct MacroButton {
+    int64_t id = 0;
+    std::string label;
+    std::string text;
 };
 
 class Store {
@@ -67,6 +88,16 @@ public:
     int64_t count() const;
 
     const std::string& path() const;
+
+    /// Phase 3 saved custom message buttons (typed English or CW text).
+    int64_t add_macro(const std::string& label, const std::string& text);
+    bool delete_macro(int64_t id);
+    std::vector<MacroButton> macros() const;
+
+    /// Phase 3 contact log: received transmissions and sent (or prepared) messages.
+    int64_t add_contact(const ContactEntry& e);
+    /// Most recent contact log entries, oldest first.
+    std::vector<ContactEntry> recent_contacts(int limit) const;
 
 private:
     struct Impl;

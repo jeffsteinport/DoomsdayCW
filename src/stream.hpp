@@ -53,6 +53,7 @@ struct LiveChannel {
     double snr_db = 0;
     double start_s = 0;        ///< stream time the burst started
     std::string text;          ///< raw partial text so far
+    std::string marked;        ///< partial text with '?' after uncertain characters
     bool sending = false;      ///< tone currently keyed
 };
 
@@ -65,6 +66,7 @@ struct Burst {
     double start_s = 0;        ///< stream time of the first element
     double end_s = 0;          ///< stream time of the end of the last element
     std::string raw_text;      ///< raw decoded CW
+    std::string marked_text;   ///< raw text with '?' after characters whose timing was uncertain
 };
 
 struct StreamUpdate {

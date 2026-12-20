@@ -22,9 +22,19 @@
 // and translate completed bursts. The raw decoded CW is always kept and shown.
 //
 // Nothing in this program transmits or keys a radio.
+#include "cat.hpp"
+#include "config.hpp"
+#include "detect.hpp"
+#include "keyer.hpp"
+#include "tz.hpp"
 #include "generator.hpp"
+#include "replies.hpp"
+#include "sendtext.hpp"
+#include "stationid.hpp"
+#include "txgate.hpp"
 #include "http_server.hpp"
 #include "llm.hpp"
+#include "morse.hpp"
 #include "store.hpp"
 #include "stream.hpp"
 #include "wav.hpp"
@@ -35,6 +45,10 @@
 #endif
 
 #include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <cctype>
+#include <filesystem>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -71,6 +85,11 @@ struct Options {
     int threads = 0;
     bool exit_after = false;
     double demo_seconds = 0;
+    std::string config;
+    bool enable_tx = false;
+    std::string rig_model, rig_device;
+    int rig_baud = 0;
+    std::string audio_dir;
     DecoderOptions dec;
 };
 
@@ -94,6 +113,12 @@ Options:
   --model FILE      GGUF model for cleanup/translation (default: search models/)
   --no-llm          do not use a language model
   --threads N       threads for the language model
+  --config FILE     station config (default ~/.config/doomsdaycw/config)
+  --rig-model NAME  Hamlib radio model, e.g. ftdx10 or dummy (overrides config)
+  --rig-device PATH CAT serial port (overrides config)
+  --rig-baud N      CAT serial speed (overrides config)
+  --audio-dir DIR   where received burst audio is saved (default <db name>-audio)
+  --enable-tx       allow sending (off by default). The web page never keys.
   --exit-after      exit when the WAV file (or demo) ends and the model is idle
   --min-freq HZ     lowest tone to search for (default 200)
   --max-freq HZ     highest tone to search for (default 3000)
@@ -159,7 +184,7 @@ std::string live_to_json(const std::vector<LiveChannel>& live) {
         std::snprintf(b, sizeof b, "%s{\"id\":%d,\"tone_hz\":%.1f,\"wpm\":%.1f,\"snr_db\":%.1f,\"start_s\":%.2f,\"sending\":%s,\"text\":\"",
                       i ? "," : "", l.id, l.tone_hz, l.wpm, l.snr_db, l.start_s, l.sending ? "true" : "false");
         o += b;
-        o += json_escape(l.text) + "\"}";
+        o += json_escape(l.text) + "\",\"marked\":\"" + json_escape(l.marked.empty() ? l.text : l.marked) + "\"}";
     }
     return o + "]";
 }
@@ -347,6 +372,12 @@ int main(int argc, char** argv) {
         else if (a == "--model") o.model = next();
         else if (a == "--no-llm") o.no_llm = true;
         else if (a == "--threads") o.threads = std::stoi(next());
+        else if (a == "--config") o.config = next();
+        else if (a == "--enable-tx") o.enable_tx = true;
+        else if (a == "--rig-model") o.rig_model = next();
+        else if (a == "--rig-device") o.rig_device = next();
+        else if (a == "--rig-baud") o.rig_baud = std::stoi(next());
+        else if (a == "--audio-dir") o.audio_dir = next();
         else if (a == "--exit-after") o.exit_after = true;
         else if (a == "--min-freq") o.dec.min_freq_hz = std::stod(next());
         else if (a == "--max-freq") o.dec.max_freq_hz = std::stod(next());
@@ -432,6 +463,194 @@ int main(int argc, char** argv) {
         });
     }
 
+
+    // ------------------------------------------------------------------
+    // Phase 3: time zone, radio (Hamlib CAT), contact log, audio clips
+    // ------------------------------------------------------------------
+    StationConfig stcfg = load_config(o.config.empty() ? default_config_path() : o.config);
+    const std::string cfg_path = o.config.empty() ? default_config_path() : o.config;
+    TxGate txgate(o.enable_tx);
+    {
+        std::string err;
+        if (!set_display_timezone(stcfg.timezone, err)) {
+            std::printf("config warning: %s\n", err.c_str());
+            stcfg.warnings.push_back(err);
+        }
+    }
+    std::printf("station config: %s\n", stcfg.loaded ? stcfg.path.c_str() : "none found");
+    std::printf("call sign: %s\n", stcfg.callsign.empty() ? "(not set)" : stcfg.callsign.c_str());
+    std::printf("time zone: %s (UTC is always shown too)\n", display_timezone().c_str());
+    for (auto& w : stcfg.warnings) std::printf("config warning: %s\n", w.c_str());
+
+    namespace fs = std::filesystem;
+    std::string audio_dir = o.audio_dir.empty() ? (o.db == ":memory:" ? std::string("doomsdaycw-audio") : o.db + "-audio") : o.audio_dir;
+
+    struct RigState {
+        std::mutex mu;
+        CatRig rig;
+        bool connected = false;
+        std::string model_setting, device;
+        int model = 0, baud = 0;
+        std::string status = "Radio not connected";
+        double freq_hz = 0;
+        std::string mode;
+        long passband = 0;
+        bool have_freq = false, have_mode = false;
+        bool controls_probed = false;
+        std::map<std::string, std::optional<double>> controls;
+    } rs;
+
+    auto rig_connect = [&](const std::string& model_s, const std::string& device, int baud) -> std::string {
+        std::lock_guard<std::mutex> lk(rs.mu);
+        rs.rig.close();
+        rs.connected = false;
+        rs.have_freq = rs.have_mode = false;
+        rs.controls_probed = false;
+        rs.controls.clear();
+        int m = cat_model_from_string(model_s);
+        rs.model_setting = model_s;
+        rs.device = device;
+        rs.baud = baud;
+        if (m <= 0) {
+            rs.status = "Radio not connected: unknown radio model \"" + model_s + "\"";
+            return rs.status;
+        }
+        rs.model = m;
+        CatOptions co;
+        co.model = m;
+        co.device = device;
+        co.baud = baud;
+        std::string err;
+        if (!rs.rig.open(co, err)) {
+            rs.status = "Radio not connected: " + err + (device.empty() ? "" : " (" + device + ")");
+            return rs.status;
+        }
+        rs.connected = true;
+        rs.status = "Connected to " + rs.rig.model_name();
+        double hz = 0;
+        if (rs.rig.get_freq(hz).ok) { rs.freq_hz = hz; rs.have_freq = true; }
+        std::string md;
+        long pb = 0;
+        if (rs.rig.get_mode(md, pb).ok) { rs.mode = md; rs.passband = pb; rs.have_mode = true; }
+        return "";
+    };
+    auto rig_refresh = [&]() {
+        // caller holds rs.mu
+        if (!rs.connected) return;
+        double hz = 0;
+        CatResult a = rs.rig.get_freq(hz);
+        if (a.ok) { rs.freq_hz = hz; rs.have_freq = true; }
+        std::string md;
+        long pb = 0;
+        CatResult b = rs.rig.get_mode(md, pb);
+        if (b.ok) { rs.mode = md; rs.passband = pb; rs.have_mode = true; }
+        if (!a.ok && !b.ok && (a.error.find("IO error") != std::string::npos ||
+                               a.error.find("Timeout") != std::string::npos ||
+                               a.error.find("timed out") != std::string::npos)) {
+            rs.rig.close();
+            rs.connected = false;
+            rs.status = "Radio not connected: lost communication (" + a.error + ")";
+        }
+    };
+    auto rig_json = [&]() {
+        std::lock_guard<std::mutex> lk(rs.mu);
+        rig_refresh();
+        std::string j = "{";
+        j += "\"hamlib\":" + std::string(CatRig::compiled_in() ? "true" : "false") + ",";
+        j += "\"connected\":" + std::string(rs.connected ? "true" : "false") + ",";
+        j += "\"status\":\"" + json_escape(rs.status) + "\",";
+        j += "\"model\":" + std::to_string(rs.model) + ",";
+        j += "\"model_setting\":\"" + json_escape(rs.model_setting) + "\",";
+        j += "\"device\":\"" + json_escape(rs.device) + "\",";
+        j += "\"baud\":" + std::to_string(rs.baud) + ",";
+        char b[128];
+        if (rs.connected && rs.have_freq) std::snprintf(b, sizeof b, "%.0f", rs.freq_hz);
+        else std::snprintf(b, sizeof b, "null");
+        j += std::string("\"freq_hz\":") + b + ",";
+        j += "\"mode\":\"" + json_escape(rs.connected && rs.have_mode ? rs.mode : "") + "\",";
+        j += "\"passband_hz\":" + std::to_string(rs.connected ? rs.passband : 0) + ",";
+        bool ptt = false;
+        std::string ptt_s = "unknown";
+        if (rs.connected && rs.rig.get_ptt(ptt).ok) ptt_s = ptt ? "on" : "off";
+        j += "\"ptt\":\"" + ptt_s + "\",";
+        j += "\"controls\":{";
+        if (rs.connected) {
+            // Probe each receive control once per connection. A control the
+            // radio does not answer is not asked again, so status polling
+            // stays quick even when the radio ignores some queries.
+            if (!rs.controls_probed) {
+                auto prev = rs.rig.set_reply_wait(300, 0);
+                rs.controls.clear();
+                for (auto& n : rs.rig.supported_controls()) {
+                    double v = 0;
+                    CatResult g = rs.rig.get_control(n, v);
+                    rs.controls[n] = g.ok ? std::optional<double>(v) : std::optional<double>();
+                }
+                rs.controls_probed = true;
+                rs.rig.set_reply_wait(prev.first, prev.second);
+            } else {
+                for (auto& kv : rs.controls) {
+                    if (!kv.second) continue;
+                    double v = 0;
+                    CatResult g = rs.rig.get_control(kv.first, v);
+                    if (g.ok) kv.second = v;
+                }
+            }
+            bool first = true;
+            for (auto& kv : rs.controls) {
+                if (!kv.second) continue;
+                double v = *kv.second;
+                std::snprintf(b, sizeof b, "%s\"%s\":%.4g", first ? "" : ",", kv.first.c_str(), v);
+                j += b;
+                first = false;
+            }
+        }
+        j += "},";
+        j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false");
+        return j + "}";
+    };
+    // Channel busy: any tracked tone currently being keyed.
+    std::atomic<bool> channel_busy{false};
+    std::atomic<double> last_heard_wpm{0};
+
+    auto contact_json = [&](const ContactEntry& e) {
+        std::string j = "{";
+        j += "\"id\":" + std::to_string(e.id) + ",";
+        j += "\"time_utc_ms\":" + std::to_string(e.time_utc_ms) + ",";
+        j += "\"time_local\":\"" + json_escape(zone_time_string(e.time_utc_ms)) + "\",";
+        j += "\"time_utc\":\"" + json_escape(utc_time_string(e.time_utc_ms)) + "\",";
+        j += "\"direction\":\"" + json_escape(e.direction) + "\",";
+        j += "\"status\":\"" + json_escape(e.status) + "\",";
+        j += "\"other_call\":\"" + json_escape(e.other_call) + "\",";
+        j += "\"typed\":\"" + json_escape(e.typed) + "\",";
+        j += "\"text\":\"" + json_escape(e.text) + "\",";
+        j += "\"english\":\"" + json_escape(e.english) + "\",";
+        j += "\"burst_id\":" + std::to_string(e.burst_id) + ",";
+        j += "\"note\":\"" + json_escape(e.note) + "\"}";
+        return j;
+    };
+
+    auto prep_json = [&](const std::string& typed, bool literal, bool add_id) {
+        SendPrep p = prepare_send(typed, literal);
+        IdPlan id = plan_identification(p.cw, stcfg.callsign, ends_contact(p.cw), add_id);
+        double wpm = last_heard_wpm.load() > 0 ? last_heard_wpm.load() : stcfg.wpm;
+        std::string j = "{";
+        j += "\"typed\":\"" + json_escape(p.typed) + "\",";
+        j += "\"cw\":\"" + json_escape(p.cw) + "\",";
+        j += "\"english\":\"" + json_escape(p.english) + "\",";
+        j += "\"skipped\":\"" + json_escape(p.skipped) + "\",";
+        j += "\"send_cw\":\"" + json_escape(id.cw) + "\",";
+        j += "\"id_added\":" + std::string(id.id_added ? "true" : "false") + ",";
+        j += "\"id_note\":\"" + json_escape(id.note) + "\",";
+        char b[64];
+        std::snprintf(b, sizeof b, "%.0f", wpm);
+        j += std::string("\"wpm\":") + b + ",";
+        j += "\"wpm_source\":\"" + std::string(last_heard_wpm.load() > 0 ? "matched to the other station" : "default") + "\",";
+        j += "\"channel_busy\":" + std::string(channel_busy.load() ? "true" : "false") + ",";
+        j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false");
+        return j + "}";
+    };
+
     // Web server.
     HttpServer http;
     http.route("/", [](const HttpRequest&) {
@@ -447,6 +666,47 @@ int main(int argc, char** argv) {
         return r;
     });
     http.route("/api/status", [&](const HttpRequest&) { return HttpResponse::json(status_json()); });
+    http.route("/api/station", [&](const HttpRequest&) {
+        std::string j = "{";
+        j += "\"callsign\":\"" + json_escape(stcfg.callsign) + "\",";
+        j += "\"name\":\"" + json_escape(stcfg.name) + "\",";
+        j += "\"qth\":\"" + json_escape(stcfg.qth) + "\",";
+        j += "\"wpm\":" + std::to_string(int(stcfg.wpm)) + ",";
+        j += "\"config_loaded\":" + std::string(stcfg.loaded ? "true" : "false") + ",";
+        j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
+        j += "\"keying\":\"not connected: the web page previews messages and does not key a radio\"";
+        return HttpResponse::json(j + "}");
+    });
+    http.route("/api/send/preview", [&](const HttpRequest& req) {
+        auto get = [&](const char* k) {
+            auto it = req.params.find(k);
+            return it == req.params.end() ? std::string() : it->second;
+        };
+        return HttpResponse::json(prep_json(get("text"), get("literal") == "1", get("add_id") == "1"));
+    });
+    http.route("/api/replies", [&](const HttpRequest& req) {
+        std::string heard;
+        auto idit = req.params.find("id");
+        if (idit != req.params.end()) {
+            BurstRecord rec;
+            if (store->get(std::atoll(idit->second.c_str()), rec)) heard = rec.raw_text;
+        } else {
+            auto it = req.params.find("text");
+            if (it != req.params.end()) heard = it->second;
+        }
+        ReplyPlan p = suggest_replies(heard, stcfg);
+        std::string j = "{\"heard\":\"" + json_escape(heard) + "\",";
+        j += "\"situation\":\"" + json_escape(p.situation) + "\",";
+        j += "\"other_call\":\"" + json_escape(p.other_call) + "\",";
+        j += "\"summary\":\"" + json_escape(p.summary) + "\",\"replies\":[";
+        for (size_t i = 0; i < p.replies.size(); ++i) {
+            const auto& r = p.replies[i];
+            j += std::string(i ? "," : "") + "{\"label\":\"" + json_escape(r.label) + "\",\"cw\":\"" +
+                 json_escape(r.cw) + "\",\"english\":\"" + json_escape(r.english) + "\"}";
+        }
+        j += "],\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + "}";
+        return HttpResponse::json(j);
+    });
     http.route("/api/bursts", [&](const HttpRequest& req) {
         int limit = 200;
         auto it = req.params.find("limit");
@@ -455,6 +715,236 @@ int main(int argc, char** argv) {
         auto recs = store->recent(limit);
         for (size_t i = 0; i < recs.size(); ++i) s += (i ? "," : "") + burst_to_json(recs[i]);
         return HttpResponse::json(s + "]");
+    });
+
+    auto param = [](const HttpRequest& req, const char* k) {
+        auto it = req.params.find(k);
+        return it == req.params.end() ? std::string() : it->second;
+    };
+    http.route("/api/rig", [&](const HttpRequest&) { return HttpResponse::json(rig_json()); });
+    http.route("/api/rig/models", [&](const HttpRequest& req) {
+        std::string q = param(req, "q");
+        for (auto& c : q) c = char(std::tolower((unsigned char)c));
+        std::string j = "[";
+        int n = 0;
+        for (const auto& m : cat_models()) {
+            std::string hay = m.mfg + " " + m.name + " " + std::to_string(m.model);
+            for (auto& c : hay) c = char(std::tolower((unsigned char)c));
+            if (!q.empty() && hay.find(q) == std::string::npos) continue;
+            j += std::string(n++ ? "," : "") + "{\"model\":" + std::to_string(m.model) + ",\"mfg\":\"" +
+                 json_escape(m.mfg) + "\",\"name\":\"" + json_escape(m.name) + "\"}";
+        }
+        return HttpResponse::json(j + "]");
+    });
+    http.route("/api/rig/connect", [&](const HttpRequest& req) {
+        std::string model = param(req, "model");
+        std::string dev = param(req, "device");
+        int baud = std::atoi(param(req, "baud").c_str());
+        if (model.empty()) return HttpResponse::json("{\"ok\":false,\"error\":\"choose a radio model\"}", 400);
+        std::string e = rig_connect(model, dev, baud);
+        if (e.empty() && param(req, "save") == "1") {
+            std::string serr;
+            save_config_values(cfg_path, {{"rig_model", model}, {"rig_device", dev}, {"rig_baud", std::to_string(baud)}}, serr);
+        }
+        std::string j = rig_json();
+        j = "{\"ok\":" + std::string(e.empty() ? "true" : "false") + ",\"error\":\"" + json_escape(e) + "\",\"rig\":" + j + "}";
+        return HttpResponse::json(j);
+    });
+    http.route("/api/rig/disconnect", [&](const HttpRequest&) {
+        std::lock_guard<std::mutex> lk(rs.mu);
+        rs.rig.close();
+        rs.connected = false;
+        rs.status = "Radio not connected";
+        return HttpResponse::json("{\"ok\":true}");
+    });
+    http.route("/api/rig/set", [&](const HttpRequest& req) {
+        std::lock_guard<std::mutex> lk(rs.mu);
+        if (!rs.connected) {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"Radio not connected. Nothing was changed.\"}", 409);
+        }
+        std::string errors;
+        auto add_err = [&](const std::string& e) { errors += (errors.empty() ? "" : "; ") + e; };
+        if (!param(req, "freq").empty()) {
+            double hz = std::atof(param(req, "freq").c_str());
+            CatResult r = rs.rig.set_freq(hz);
+            if (!r.ok) add_err(r.error);
+        }
+        if (!param(req, "mode").empty()) {
+            CatResult r = rs.rig.set_mode(param(req, "mode"));
+            if (!r.ok) add_err(r.error);
+        }
+        for (const char* c : {"AF", "RF", "CWPITCH", "IF", "AGC", "NB", "NR", "ANF"}) {
+            std::string v = param(req, c);
+            if (v.empty()) {
+                std::string lc = c;
+                for (auto& ch : lc) ch = char(std::tolower((unsigned char)ch));
+                v = param(req, lc.c_str());
+            }
+            if (v.empty()) continue;
+            CatResult r = rs.rig.set_control(c, std::atof(v.c_str()));
+            if (!r.ok) add_err(r.error);
+        }
+        rig_refresh();
+        std::string j = "{\"ok\":" + std::string(errors.empty() ? "true" : "false") + ",\"error\":\"" + json_escape(errors) + "\"}";
+        return HttpResponse::json(j);
+    });
+    // PTT on is transmitting: refused unless sending is enabled. PTT off always allowed.
+    http.route("/api/rig/ptt", [&](const HttpRequest& req) {
+        bool on = param(req, "on") == "1";
+        std::lock_guard<std::mutex> lk(rs.mu);
+        if (!rs.connected) return HttpResponse::json("{\"ok\":false,\"error\":\"Radio not connected. Nothing was changed.\"}", 409);
+        CatResult r = rs.rig.set_ptt(on, txgate);
+        return HttpResponse::json("{\"ok\":" + std::string(r.ok ? "true" : "false") + ",\"error\":\"" + json_escape(r.error) + "\"}",
+                                  r.ok ? 200 : 403);
+    });
+    http.route("/api/rig/detect", [&](const HttpRequest& req) {
+        DetectOptions d;
+        std::string ports = param(req, "ports");
+        if (!ports.empty()) {
+            std::istringstream in(ports);
+            std::string p;
+            while (std::getline(in, p, ',')) if (!p.empty()) d.ports.push_back(p);
+        }
+        std::string models = param(req, "models");
+        if (!models.empty()) {
+            std::istringstream in(models);
+            std::string m;
+            while (std::getline(in, m, ',')) {
+                int n = cat_model_from_string(m);
+                if (n > 0) d.models.push_back(n);
+            }
+        }
+        // Close our own connection while probing, then reconnect.
+        std::string prev_model, prev_dev;
+        int prev_baud = 0;
+        bool was = false;
+        {
+            std::lock_guard<std::mutex> lk(rs.mu);
+            was = rs.connected;
+            prev_model = rs.model_setting;
+            prev_dev = rs.device;
+            prev_baud = rs.baud;
+            if (was) {
+                rs.rig.close();
+                rs.connected = false;
+                rs.status = "Radio not connected (detecting)";
+            }
+        }
+        DetectResult r = detect_radios(d);
+        if (was) rig_connect(prev_model, prev_dev, prev_baud);
+        std::string j = "{\"message\":\"" + json_escape(r.message) + "\",\"attempts\":" + std::to_string(r.attempts) + ",\"ports\":[";
+        for (size_t i = 0; i < r.ports_tried.size(); ++i) j += (i ? ",\"" : "\"") + json_escape(r.ports_tried[i]) + "\"";
+        j += "],\"matches\":[";
+        for (size_t i = 0; i < r.matches.size(); ++i) {
+            const auto& m = r.matches[i];
+            char b[64];
+            std::snprintf(b, sizeof b, "%.0f", m.freq_hz);
+            j += std::string(i ? "," : "") + "{\"port\":\"" + json_escape(m.port) + "\",\"model\":" + std::to_string(m.model) +
+                 ",\"name\":\"" + json_escape(m.model_name) + "\",\"baud\":" + std::to_string(m.baud) + ",\"id\":\"" + json_escape(m.id) + "\",\"id_confirmed\":" +
+                 (m.id_confirmed ? "true" : "false") + ",\"freq_hz\":" + b + "}";
+        }
+        return HttpResponse::json(j + "]}");
+    });
+    http.route("/api/cq", [&](const HttpRequest&) {
+        if (stcfg.callsign.empty()) {
+            return HttpResponse::json("{\"ok\":false,\"error\":\"Your call sign is not set. Add callsign = <your call> to the station config file.\"}");
+        }
+        std::string cw = "CQ CQ CQ DE " + stcfg.callsign + " " + stcfg.callsign + " K";
+        return HttpResponse::json("{\"ok\":true,\"label\":\"Call anyone (CQ)\",\"cw\":\"" + json_escape(cw) +
+                                  "\",\"english\":\"" + json_escape(prepare_send(cw, true).english) + "\"}");
+    });
+    http.route("/api/log", [&](const HttpRequest& req) {
+        int limit = 300;
+        if (!param(req, "limit").empty()) limit = std::clamp(std::atoi(param(req, "limit").c_str()), 1, 10000);
+        std::string j = "[";
+        auto v = store->recent_contacts(limit);
+        for (size_t i = 0; i < v.size(); ++i) j += (i ? "," : "") + contact_json(v[i]);
+        return HttpResponse::json(j + "]");
+    });
+    http.route("/api/log/export", [&](const HttpRequest&) {
+        auto csv = [](const std::string& s) {
+            std::string o = "\"";
+            for (char c : s) { if (c == '"') o += '"'; o += c; }
+            return o + "\"";
+        };
+        std::string out = "id,local_time,utc_time,direction,status,other_call,typed,text,english,burst_id,note\n";
+        for (const auto& e : store->recent_contacts(100000)) {
+            out += std::to_string(e.id) + "," + csv(zone_time_string(e.time_utc_ms)) + "," + csv(utc_time_string(e.time_utc_ms)) + "," +
+                   csv(e.direction) + "," + csv(e.status) + "," + csv(e.other_call) + "," + csv(e.typed) + "," + csv(e.text) + "," +
+                   csv(e.english) + "," + std::to_string(e.burst_id) + "," + csv(e.note) + "\n";
+        }
+        HttpResponse r;
+        r.content_type = "text/csv; charset=utf-8";
+        r.body = out;
+        r.headers["Content-Disposition"] = "attachment; filename=\"doomsdaycw-contact-log.csv\"";
+        return r;
+    });
+    // Prepare (never key) a message and log it as not sent.
+    http.route("/api/send/prepare", [&](const HttpRequest& req) {
+        std::string typed = param(req, "text");
+        bool literal = param(req, "literal") == "1";
+        SendPrep p = prepare_send(typed, literal);
+        IdPlan id = plan_identification(p.cw, stcfg.callsign, ends_contact(p.cw), param(req, "add_id") == "1");
+        bool busy = channel_busy.load();
+        ContactEntry e;
+        e.time_utc_ms = now_utc_ms();
+        e.direction = "tx";
+        e.status = busy ? "held_channel_busy" : "not_sent";
+        e.typed = typed;
+        e.text = id.cw;
+        e.english = prepare_send(id.cw, true).english;
+        e.note = busy ? "Channel busy: another station is sending. Message held, not sent."
+                      : (txgate.enabled() ? "Prepared. Sending from the web page is not connected to a keyer."
+                                          : "Prepared. Sending is not enabled.");
+        store->add_contact(e);
+        std::string j = prep_json(typed, literal, param(req, "add_id") == "1");
+        j.pop_back();
+        j += ",\"held\":" + std::string(busy ? "true" : "false") + ",\"result\":\"" + json_escape(e.note) + "\"}";
+        return HttpResponse::json(j);
+    });
+    http.route("/api/macros", [&](const HttpRequest&) {
+        std::string j = "[";
+        auto v = store->macros();
+        for (size_t i = 0; i < v.size(); ++i) {
+            SendPrep p = prepare_send(v[i].text);
+            j += std::string(i ? "," : "") + "{\"id\":" + std::to_string(v[i].id) + ",\"label\":\"" + json_escape(v[i].label) +
+                 "\",\"text\":\"" + json_escape(v[i].text) + "\",\"cw\":\"" + json_escape(p.cw) + "\"}";
+        }
+        return HttpResponse::json(j + "]");
+    });
+    http.route("/api/macros/add", [&](const HttpRequest& req) {
+        std::string label = param(req, "label"), text = param(req, "text");
+        if (text.empty()) return HttpResponse::json("{\"ok\":false,\"error\":\"empty message\"}", 400);
+        if (label.empty()) label = text;
+        int64_t id = store->add_macro(label, text);
+        return HttpResponse::json("{\"ok\":true,\"id\":" + std::to_string(id) + "}");
+    });
+    http.route("/api/macros/delete", [&](const HttpRequest& req) {
+        bool ok = store->delete_macro(std::atoll(param(req, "id").c_str()));
+        return HttpResponse::json(std::string("{\"ok\":") + (ok ? "true" : "false") + "}");
+    });
+    http.route("/api/audio", [&](const HttpRequest& req) {
+        int64_t id = std::atoll(param(req, "id").c_str());
+        std::string path = audio_dir + "/burst-" + std::to_string(id) + ".wav";
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return HttpResponse::text("no saved audio for this transmission\n", 404);
+        std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        HttpResponse r;
+        r.content_type = "audio/wav";
+        r.body = body;
+        return r;
+    });
+    http.route("/api/timezone", [&](const HttpRequest& req) {
+        std::string tz = param(req, "tz");
+        if (req.params.count("tz")) {
+            std::string err;
+            if (!set_display_timezone(tz, err)) return HttpResponse::json("{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}", 400);
+            std::string serr;
+            save_config_values(cfg_path, {{"timezone", tz}}, serr);
+        }
+        int64_t now = now_utc_ms();
+        return HttpResponse::json("{\"ok\":true,\"timezone\":\"" + json_escape(display_timezone()) + "\",\"local\":\"" +
+                                  json_escape(zone_time_string(now)) + "\",\"utc\":\"" + json_escape(utc_time_string(now)) + "\"}");
     });
     http.route("/api/live", [&](const HttpRequest&) {
         std::lock_guard<std::mutex> lk(hub.mu);
@@ -495,6 +985,24 @@ int main(int argc, char** argv) {
     std::printf("web UI: http://localhost:%d/", http.port());
     if (o.bind == "0.0.0.0") std::printf("  (from a phone on the LAN: http://<this computer's LAN IP>:%d/)", http.port());
     std::printf("\n");
+    // Connect to the saved radio after the web UI is up, so a radio that
+    // does not answer cannot keep the page from loading.
+    {
+        std::string model_s = !o.rig_model.empty() ? o.rig_model : stcfg.rig_model;
+        std::string dev = !o.rig_device.empty() ? o.rig_device : stcfg.rig_device;
+        int baud = o.rig_baud > 0 ? o.rig_baud : stcfg.rig_baud;
+        if (!model_s.empty()) {
+            std::thread([&, model_s, dev, baud]() {
+            std::string e = rig_connect(model_s, dev, baud);
+            std::printf("radio: %s\n", rs.status.c_str());
+            std::fflush(stdout);
+            (void)e;
+            }).detach();
+        } else {
+            std::printf("radio: not connected (no radio configured)\n");
+        }
+    }
+
     std::fflush(stdout);
 
     // Audio processing loop.
@@ -504,6 +1012,13 @@ int main(int argc, char** argv) {
     WaterfallOptions wopt;
     Waterfall wf(rate, wopt);
     hub.wf_bins = wf.bins();
+
+    // Rolling copy of recent audio (last 4 minutes) for saving burst clips.
+    std::deque<float> ring;
+    int64_t ring_start = 0;  // sample index of ring.front()
+    std::mutex audio_mu;
+    auto ring_t0 = [&]() { return double(ring_start) / rate; };
+    const size_t ring_max = size_t(rate) * 240;
 
     auto record_burst = [&](const Burst& b) {
         BurstRecord r;
@@ -516,9 +1031,61 @@ int main(int argc, char** argv) {
         r.snr_db = b.snr_db;
         r.source = source_name;
         r.raw_text = b.raw_text;
+        r.marked_text = b.marked_text;
         r.llm_status = o.no_llm ? "skipped" : "pending";
         r.id = store->add_burst(r);
         store->get(r.id, r);
+        {
+            // Save the burst audio for replay.
+            std::lock_guard<std::mutex> lk(audio_mu);
+            double t0 = ring_t0();
+            long a = long((b.start_s - 0.5 - t0) * rate);
+            long z = long((b.end_s + 0.5 - t0) * rate);
+            a = std::max(0L, a);
+            z = std::min<long>(z, long(ring.size()));
+            if (z > a) {
+                std::error_code ec;
+                fs::create_directories(audio_dir, ec);
+                try {
+                    write_wav(audio_dir + "/burst-" + std::to_string(r.id) + ".wav",
+                              std::vector<float>(ring.begin() + a, ring.begin() + z), rate);
+                } catch (const std::exception& e) {
+                    std::cerr << "dcw-station: cannot save audio: " << e.what() << "\n";
+                }
+            }
+        }
+        {
+            ContactEntry e;
+            e.time_utc_ms = r.time_utc_ms;
+            e.direction = "rx";
+            e.status = "received";
+            e.text = b.raw_text;
+            e.english = prepare_send(b.raw_text, true).english;
+            e.burst_id = r.id;
+            ReplyPlan rp = suggest_replies(b.raw_text, stcfg);
+            e.other_call = rp.other_call;
+            try { store->add_contact(e); } catch (const std::exception& ex) { std::cerr << "dcw-station: " << ex.what() << "\n"; }
+        }
+        if (b.wpm > 0) last_heard_wpm = b.wpm;
+        {
+            // Alert when CQ or our call sign is heard.
+            std::string up = upper_ascii(b.raw_text);
+            std::istringstream in(up);
+            std::string w;
+            bool cq = false, mine = false;
+            while (in >> w) {
+                std::string bare;
+                for (char c : w) if (std::isalnum((unsigned char)c) || c == '/') bare.push_back(c);
+                if (bare == "CQ") cq = true;
+                if (!stcfg.callsign.empty() && bare == stcfg.callsign) mine = true;
+            }
+            if (cq || mine) {
+                std::string j = "{\"id\":" + std::to_string(r.id) + ",\"reason\":\"" +
+                                (mine ? "your call sign was heard" : "CQ (a station calling anyone) was heard") +
+                                "\",\"raw\":\"" + json_escape(b.raw_text) + "\"}";
+                hub.push("alert", j);
+            }
+        }
         hub.push("burst", burst_to_json(r));
         std::printf("[%s] burst %lld: %.0f Hz, %.1f WPM, %.2f-%.2f s\n  raw: %s\n",
                     local_time_string(r.time_utc_ms).c_str(), (long long)r.id, b.tone_hz, b.wpm,
@@ -546,6 +1113,14 @@ int main(int argc, char** argv) {
         long n = src->read(buf.data(), chunk);
         if (n <= 0) break;
         delivered += n;
+        {
+            std::lock_guard<std::mutex> lk(audio_mu);
+            ring.insert(ring.end(), buf.begin(), buf.begin() + n);
+            while (ring.size() > ring_max) {
+                ring.pop_front();
+                ++ring_start;
+            }
+        }
         std::vector<Waterfall::Row> rows;
         wf.feed(buf.data(), size_t(n), rows);
         for (auto& row : rows) {
@@ -570,6 +1145,11 @@ int main(int argc, char** argv) {
         }
         StreamUpdate u = dec.feed(buf.data(), size_t(n));
         for (auto& b : u.completed) record_burst(b);
+        {
+            bool busy = false;
+            for (auto& l : u.live) busy = busy || l.sending;
+            channel_busy = busy;
+        }
         std::string lj = live_to_json(u.live);
         if (lj != last_live) {
             last_live = lj;

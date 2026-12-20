@@ -14,6 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include "store.hpp"
+#include "tz.hpp"
 
 #include <sqlite3.h>
 
@@ -41,14 +42,33 @@ CREATE TABLE IF NOT EXISTS bursts (
     llm_status     TEXT    NOT NULL DEFAULT 'pending',
     llm_text       TEXT    NOT NULL DEFAULT '',
     llm_model      TEXT    NOT NULL DEFAULT '',
-    llm_seconds    REAL    NOT NULL DEFAULT 0
+    llm_seconds    REAL    NOT NULL DEFAULT 0,
+    marked_text    TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS bursts_time ON bursts(time_utc_ms);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '1');
+CREATE TABLE IF NOT EXISTS contact_log (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    time_utc_ms  INTEGER NOT NULL,
+    direction    TEXT    NOT NULL,
+    status       TEXT    NOT NULL DEFAULT '',
+    other_call   TEXT    NOT NULL DEFAULT '',
+    typed        TEXT    NOT NULL DEFAULT '',
+    text         TEXT    NOT NULL DEFAULT '',
+    english      TEXT    NOT NULL DEFAULT '',
+    burst_id     INTEGER NOT NULL DEFAULT 0,
+    note         TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS contact_log_time ON contact_log(time_utc_ms);
+CREATE TABLE IF NOT EXISTS macros (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    label  TEXT NOT NULL,
+    text   TEXT NOT NULL
+);
+INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '2');
 )sql";
 
 [[noreturn]] void fail(sqlite3* db, const std::string& what) {
@@ -80,12 +100,13 @@ BurstRecord read_row(sqlite3_stmt* st) {
     r.llm_text = col_text(st, 10);
     r.llm_model = col_text(st, 11);
     r.llm_seconds = sqlite3_column_double(st, 12);
+    r.marked_text = col_text(st, 13);
     return r;
 }
 
 constexpr const char* kCols =
     "id, time_utc_ms, stream_start_s, stream_end_s, tone_hz, wpm, snr_db, source, raw_text, "
-    "llm_status, llm_text, llm_model, llm_seconds";
+    "llm_status, llm_text, llm_model, llm_seconds, marked_text";
 
 }  // namespace
 
@@ -106,6 +127,24 @@ Store::Store(const std::string& path) : impl_(std::make_unique<Impl>()) {
     sqlite3_busy_timeout(impl_->db, 3000);
     char* err = nullptr;
     sqlite3_exec(impl_->db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
+    // Phase 2 databases: add the Phase 3 column if it is missing.
+    {
+        bool has = false;
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(impl_->db, "PRAGMA table_info(bursts)", -1, &q, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(q) == SQLITE_ROW) {
+                const unsigned char* n = sqlite3_column_text(q, 1);
+                if (n && std::string(reinterpret_cast<const char*>(n)) == "marked_text") has = true;
+            }
+            sqlite3_finalize(q);
+            bool table = false;
+            if (sqlite3_prepare_v2(impl_->db, "SELECT COUNT(*) FROM sqlite_master WHERE name='bursts'", -1, &q, nullptr) == SQLITE_OK) {
+                if (sqlite3_step(q) == SQLITE_ROW) table = sqlite3_column_int(q, 0) > 0;
+                sqlite3_finalize(q);
+            }
+            if (table && !has) sqlite3_exec(impl_->db, "ALTER TABLE bursts ADD COLUMN marked_text TEXT NOT NULL DEFAULT ''", nullptr, nullptr, nullptr);
+        }
+    }
     if (sqlite3_exec(impl_->db, kSchema, nullptr, nullptr, &err) != SQLITE_OK) {
         std::string e = err ? err : "error";
         sqlite3_free(err);
@@ -122,8 +161,8 @@ const std::string& Store::path() const { return impl_->path; }
 int64_t Store::add_burst(const BurstRecord& r) {
     std::lock_guard<std::mutex> lk(impl_->mu);
     std::string sql = "INSERT INTO bursts(time_utc_ms, stream_start_s, stream_end_s, tone_hz, wpm, snr_db, "
-                      "source, raw_text, llm_status, llm_text, llm_model, llm_seconds) "
-                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)";
+                      "source, raw_text, llm_status, llm_text, llm_model, llm_seconds, marked_text) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(impl_->db, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare insert");
     sqlite3_bind_int64(st, 1, r.time_utc_ms);
@@ -138,6 +177,7 @@ int64_t Store::add_burst(const BurstRecord& r) {
     bind_text(st, 10, r.llm_text);
     bind_text(st, 11, r.llm_model);
     sqlite3_bind_double(st, 12, r.llm_seconds);
+    bind_text(st, 13, r.marked_text);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) fail(impl_->db, "insert burst");
@@ -233,6 +273,9 @@ std::string burst_to_json(const BurstRecord& r) {
     std::string o = b;
     o += "\"source\":\"" + json_escape(r.source) + "\",";
     o += "\"raw_text\":\"" + json_escape(r.raw_text) + "\",";
+    o += "\"marked_text\":\"" + json_escape(r.marked_text.empty() ? r.raw_text : r.marked_text) + "\",";
+    o += "\"time_utc\":\"" + json_escape(utc_time_string(r.time_utc_ms)) + "\",";
+    o += "\"time_zone\":\"" + json_escape(zone_time_string(r.time_utc_ms)) + "\",";
     o += "\"llm_status\":\"" + json_escape(r.llm_status) + "\",";
     o += "\"llm_text\":\"" + json_escape(r.llm_text) + "\",";
     o += "\"llm_model\":\"" + json_escape(r.llm_model) + "\",";
@@ -254,6 +297,98 @@ std::string local_time_string(int64_t utc_ms) {
     char b[32];
     std::strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", &tm);
     return b;
+}
+
+int64_t Store::add_contact(const ContactEntry& e) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "INSERT INTO contact_log(time_utc_ms, direction, status, other_call, typed, text, english, burst_id, note) "
+        "VALUES (?,?,?,?,?,?,?,?,?)";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare contact insert");
+    sqlite3_bind_int64(st, 1, e.time_utc_ms ? e.time_utc_ms : now_utc_ms());
+    bind_text(st, 2, e.direction);
+    bind_text(st, 3, e.status);
+    bind_text(st, 4, e.other_call);
+    bind_text(st, 5, e.typed);
+    bind_text(st, 6, e.text);
+    bind_text(st, 7, e.english);
+    sqlite3_bind_int64(st, 8, e.burst_id);
+    bind_text(st, 9, e.note);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "contact insert");
+    return sqlite3_last_insert_rowid(impl_->db);
+}
+
+std::vector<ContactEntry> Store::recent_contacts(int limit) const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "SELECT id, time_utc_ms, direction, status, other_call, typed, text, english, burst_id, note FROM "
+        "(SELECT * FROM contact_log ORDER BY id DESC LIMIT ?) ORDER BY id ASC";
+    if (sqlite3_prepare_v2(impl_->db, sql, -1, &st, nullptr) != SQLITE_OK) fail(impl_->db, "prepare contact select");
+    sqlite3_bind_int(st, 1, limit);
+    std::vector<ContactEntry> out;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        ContactEntry e;
+        e.id = sqlite3_column_int64(st, 0);
+        e.time_utc_ms = sqlite3_column_int64(st, 1);
+        e.direction = col_text(st, 2);
+        e.status = col_text(st, 3);
+        e.other_call = col_text(st, 4);
+        e.typed = col_text(st, 5);
+        e.text = col_text(st, 6);
+        e.english = col_text(st, 7);
+        e.burst_id = sqlite3_column_int64(st, 8);
+        e.note = col_text(st, 9);
+        out.push_back(e);
+    }
+    sqlite3_finalize(st);
+    return out;
+}
+
+
+int64_t Store::add_macro(const std::string& label, const std::string& text) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(impl_->db, "INSERT INTO macros(label, text) VALUES (?,?)", -1, &st, nullptr) != SQLITE_OK)
+        fail(impl_->db, "prepare macro insert");
+    bind_text(st, 1, label);
+    bind_text(st, 2, text);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "macro insert");
+    return sqlite3_last_insert_rowid(impl_->db);
+}
+
+bool Store::delete_macro(int64_t id) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(impl_->db, "DELETE FROM macros WHERE id=?", -1, &st, nullptr) != SQLITE_OK)
+        fail(impl_->db, "prepare macro delete");
+    sqlite3_bind_int64(st, 1, id);
+    int rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_DONE) fail(impl_->db, "macro delete");
+    return sqlite3_changes(impl_->db) > 0;
+}
+
+std::vector<MacroButton> Store::macros() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(impl_->db, "SELECT id, label, text FROM macros ORDER BY id", -1, &st, nullptr) != SQLITE_OK)
+        fail(impl_->db, "prepare macro select");
+    std::vector<MacroButton> out;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        MacroButton m;
+        m.id = sqlite3_column_int64(st, 0);
+        m.label = col_text(st, 1);
+        m.text = col_text(st, 2);
+        out.push_back(m);
+    }
+    sqlite3_finalize(st);
+    return out;
 }
 
 }  // namespace dcw
