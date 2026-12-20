@@ -26,9 +26,11 @@
   table { width:100%; border-collapse:collapse; }
   th, td { text-align:left; vertical-align:top; padding:6px 10px; border-bottom:1px solid var(--line); }
   th { color:var(--muted); font-size:13px; font-weight:600; }
+  td.sugg button { width:100%; }
+  select { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:4px 6px; font:inherit; }
   td.mono, .live { font-family: ui-monospace, Menlo, Consolas, monospace; }
-  td.raw { color:var(--raw); white-space:pre-wrap; word-break:break-word; width:40%; }
-  td.llm { color:var(--llm); white-space:pre-wrap; word-break:break-word; width:40%; }
+  td.raw { color:var(--raw); white-space:pre-wrap; word-break:break-word; width:32%; }
+  td.llm { color:var(--llm); white-space:pre-wrap; word-break:break-word; width:32%; }
   td.meta { color:var(--muted); font-size:13px; white-space:nowrap; }
   .muted { color:var(--muted); font-style:italic; }
   @media (max-width: 700px) {
@@ -50,7 +52,7 @@
   button .cw { display:block; color:var(--acc); font-family: ui-monospace, Menlo, Consolas, monospace; }
   button .en { color:var(--muted); font-size:12px; display:block; }
   .replies { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
-  td.sugg { width:20%; }
+  td.sugg { width:36%; }
   .row2 { display:flex; gap:12px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:13px; }
   .pill.ok { color:#7ee787; border-color:#238636; }
   .pill.bad { color:#ff7b72; border-color:#da3633; font-weight:bold; }
@@ -61,15 +63,20 @@
   details.fold[open] > summary { border-bottom:1px solid var(--line); }
   input[type=text], input:not([type]), input[type=number] { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:4px 6px; font:inherit; }
   .station-form label { display:inline-flex; gap:4px; align-items:center; }
+  @media (max-width: 700px) {
+    .sendbox textarea { min-height:84px; }
+    #logrows td[data-l]::before { content:attr(data-l); color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
+    td.meta { white-space:normal; }
+  }
   @media (max-width: 700px) { td.sugg::before { content:"Suggested replies: "; color:var(--muted); font-size:12px; } .kv { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <header>
   <h1>DoomsdayCW</h1>
-  <span class="pill">source <b id="src">…</b></span>
-  <span class="pill">model <b id="llm">…</b></span>
-  <span class="pill">bursts <b id="count">0</b></span>
+  <span class="pill">listening to <b id="src">…</b></span>
+  <span class="pill">local model <b id="llm">…</b></span>
+  <span class="pill">messages received <b id="count">0</b></span>
   <span class="pill">your call sign: <b id="call">…</b></span>
   <span class="pill" id="txpill">Sending: off</span>
   <span class="pill" id="lockpill" style="display:none">Transmit lockout: ON</span>
@@ -98,7 +105,7 @@
       <span class="k">Mode</span><span id="rigmode" class="cw">—</span>
     </div>
     <div class="row2">
-      <label>New frequency <input id="setfreq" type="text" placeholder="e.g. 14.060 or 14060000" style="width:12em"></label>
+      <label>New frequency <input id="setfreq" type="text" placeholder="e.g. 14.060 or 14060000" style="width:15em; max-width:100%"></label>
       <span class="muted">in MHz (14.060) or Hz (14060000)</span>
       <label>Mode <select id="setmode"><option>CW</option><option>CWR</option><option>USB</option><option>LSB</option><option>AM</option><option>FM</option></select></label>
       <button id="rigset" type="button">Set frequency and mode</button>
@@ -108,7 +115,7 @@
       <label>Find a radio <input id="modelsearch" placeholder="search, e.g. ftdx" style="width:10em"></label>
       <select id="modellist" size="1" style="max-width:22em"></select>
       <label>Port <input id="rigport" placeholder="/dev/ttyUSB0" style="width:10em"></label>
-      <label>Baud <input id="rigbaud" type="number" placeholder="default" style="width:6em"></label>
+      <label title="Serial port speed. Leave blank to use the radio default.">Serial speed (baud) <input id="rigbaud" type="number" placeholder="default" style="width:6em"></label>
       <button id="rigconnect" type="button">Connect</button>
       <button id="rigdetect" type="button">Auto-detect radio</button>
     </div>
@@ -143,8 +150,8 @@
     </div>
     <div class="kv" id="preview">
       <span class="k">You typed</span><span id="p_typed" class="muted">nothing yet</span>
-      <span class="k">Will be sent as</span><span id="p_cw" class="cw"></span>
-      <span class="k">In plain English</span><span id="p_en"></span>
+      <span class="k">Will be sent as</span><span id="p_cw" class="cw muted">nothing yet</span>
+      <span class="k">In plain English</span><span id="p_en" class="muted">nothing yet</span>
     </div>
     <div id="txstate" style="font-weight:bold">Sending: checking…</div>
     <div class="row2">
@@ -175,7 +182,7 @@
       <button id="macroadd" type="button">Save message button</button>
     </div>
     <div class="row2">
-      <button id="preparebtn" type="button" title="Writes the message in the send box into the contact log without transmitting it">Add the message in the send box to the contact log without sending</button>
+      <button id="preparebtn" type="button" title="Writes the message in the send box into the contact log without transmitting it">Log the message in the send box (without sending)</button>
       <span id="prepareresult"></span>
     </div>
   </section>
@@ -329,11 +336,13 @@
     const q = 'api/send/preview?text=' + encodeURIComponent(typed) + (literal ? '&literal=1' : '') +
               (document.getElementById('addid').checked ? '&add_id=1' : '');
     fetch(q).then(r => r.json()).then(p => {
-      document.getElementById('p_typed').textContent = p.typed || '(nothing)';
+      document.getElementById('p_typed').textContent = p.typed || 'nothing yet';
       document.getElementById('p_typed').className = p.typed ? '' : 'muted';
       let cw = p.send_cw || p.cw;
-      document.getElementById('p_cw').textContent = cw;
-      document.getElementById('p_en').textContent = p.english + (p.id_added ? '  (' + p.id_note + ')' : '') +
+      document.getElementById('p_cw').textContent = cw || 'nothing yet';
+      document.getElementById('p_cw').className = cw ? 'cw' : 'cw muted';
+      document.getElementById('p_en').className = p.english ? '' : 'muted';
+      document.getElementById('p_en').textContent = (p.english || 'nothing yet') + (p.id_added ? '  (' + p.id_note + ')' : '') +
         (p.skipped ? '  (cannot send in Morse: ' + p.skipped + ')' : '');
     }).catch(() => {});
   }
@@ -361,9 +370,10 @@
     tb.innerHTML = list.map(b =>
       '<tr><td class="meta">' + esc(b.time_zone || b.time_local) + '<br>' + esc(b.time_utc || '') + '</td>' +
       '<td class="meta">' + Math.round(b.tone_hz) + ' Hz<br>' + b.wpm.toFixed(0) + ' WPM</td>' +
-      '<td class="raw mono">' + esc(b.raw_text) + (b.marked_text && b.marked_text !== b.raw_text ? '<br><span class="muted" style="font-size:12px">unsure: </span>' + esc(b.marked_text) : '') + '<br><audio controls preload="none" src="api/audio?id=' + b.id + '" style="height:28px; max-width:220px"></audio></td>' +
+      '<td class="raw mono">' + esc(b.raw_text) + (b.marked_text && b.marked_text !== b.raw_text ? '<br><span class="muted" style="font-size:12px">unsure: </span>' + esc(b.marked_text) : '') + '<br><audio controls preload="metadata" src="api/audio?id=' + b.id + '" style="height:28px; max-width:220px"></audio></td>' +
       '<td class="llm mono">' + llmCell(b) + '</td>' +
       '<td class="sugg">' + suggCell(b) + '</td></tr>').join('');
+    if (!list.length) tb.innerHTML = '<tr><td class="muted" colspan="5">No messages received yet. When a station finishes sending, its message appears here.</td></tr>';
   }
 
   // ---------------- Setup hints and status pills ----------------
@@ -371,7 +381,7 @@
   function renderSetup() {
     const items = [];
     if (setupState.call === false) items.push('Your call sign is not set. Open "Your station details" in the Send section and enter it, so the CQ button and automatic identification can use it. No call sign is ever invented.');
-    if (setupState.rig === false) items.push('No radio is connected. You can still listen to the audio being decoded. To see and change the radio frequency, open "Radio" and use Auto-detect radio or choose your radio and port.');
+    if (setupState.rig === false) items.push('No radio is connected. You can still listen to the audio being decoded. To see and change the radio frequency, open "Radio: frequency, mode and connection" and use Auto-detect radio or choose your radio and port.');
     if (setupState.tx === 'nokeyer') items.push('Sending is enabled, but no keying port is available, so nothing can be sent. Set key_device in the station config file (or start with --key-device) to the serial port that keys the radio.');
     const el = document.getElementById('setup');
     document.getElementById('setuplist').innerHTML = items.map(t => '<li>' + esc(t) + '</li>').join('');
@@ -383,7 +393,7 @@
     if (s.wf_max_hz) maxHz = s.wf_max_hz;
     document.getElementById('src').textContent = s.source + (s.audio_done ? ' (finished)' : '');
     const el = document.getElementById('llm');
-    el.textContent = s.llm_status + (s.llm_pending > 0 ? ' (' + s.llm_pending + ' queued)' : '');
+    el.textContent = (s.llm_status === 'disabled (--no-llm)' ? 'off' : s.llm_status) + (s.llm_pending > 0 ? ' (' + s.llm_pending + ' queued)' : '');
     el.className = s.llm_available ? '' : 'warn';
   }
 
@@ -406,7 +416,7 @@
   function connect() {
     const es = new EventSource('events');
     const conn = document.getElementById('conn');
-    es.onopen = () => { conn.textContent = 'live'; loadBursts(); };
+    es.onopen = () => { conn.textContent = 'page connected'; loadBursts(); };
     es.onerror = () => { conn.textContent = 'disconnected, retrying…'; };
     es.addEventListener('wf', e => { const d = JSON.parse(e.data); addRow(d.d); });
     es.addEventListener('live', e => setLive(JSON.parse(e.data)));
@@ -715,9 +725,9 @@
   function loadLog() {
     fetch('api/log?limit=200').then(r => r.json()).then(list => {
       document.getElementById('logrows').innerHTML = list.slice().reverse().map(e =>
-        '<tr><td class="meta">' + esc(e.time_local) + '</td><td class="meta">' + esc(e.time_utc) + '</td>' +
-        '<td class="meta">' + (e.direction === 'rx' ? 'received' : 'sent by me') + (e.other_call ? '<br>' + esc(e.other_call) : '') + '</td>' +
-        '<td class="meta">' + esc(statusWords[e.status] || e.status.replace(/_/g, ' ')) + '</td>' +
+        '<tr><td class="meta" data-l="Local time: ">' + esc(e.time_local) + '</td><td class="meta" data-l="UTC: ">' + esc(e.time_utc) + '</td>' +
+        '<td class="meta" data-l="Direction: ">' + (e.direction === 'rx' ? 'received' : 'sent by me') + (e.other_call ? '<br>' + esc(e.other_call) : '') + '</td>' +
+        '<td class="meta" data-l="Status: ">' + esc(statusWords[e.status] || e.status.replace(/_/g, ' ')) + '</td>' +
         '<td class="mono">' + (e.typed ? '<span class="muted">typed: </span>' + esc(e.typed) + '<br>' : '') +
         esc(e.text) + (e.english && e.english !== e.text ? '<br><span class="muted">' + esc(e.english) + '</span>' : '') +
         (e.note ? '<br><span class="muted">' + esc(e.note) + '</span>' : '') + '</td></tr>').join('');
