@@ -93,8 +93,14 @@ bool CatRig::open(const CatOptions& opt, std::string& err) {
         impl_->rig->state.rigport.pathname[HAMLIB_FILPATHLEN - 1] = '\0';
     }
     if (opt.baud > 0) {
-        hamlib_token_t tok = rig_token_lookup(impl_->rig, "serial_speed");
+        auto tok = rig_token_lookup(impl_->rig, "serial_speed");
         if (tok != 0) rig_set_conf(impl_->rig, tok, std::to_string(opt.baud).c_str());
+    }
+    // Hamlib's dummy rig in some releases leaves CAT PTT disabled. The
+    // simulated tests need PTT, and a real radio keeps its own PTT setting.
+    if (opt.model == 1) {
+        auto tok = rig_token_lookup(impl_->rig, "ptt_type");
+        if (tok != 0) rig_set_conf(impl_->rig, tok, "RIG");
     }
     if (opt.short_wait) {
         impl_->rig->state.rigport.timeout = 400;

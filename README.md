@@ -466,12 +466,13 @@ different tone pitches, and uneven hand-sent timing. It prints the accuracy
 of each scenario. Scenarios that the decoder still handles poorly are
 reported as "known weak" and do not fail the test.
 
-The decoder still rejects uneven hand-sent timing: a beginner fist with
-15-20% uneven timing, very sloppy timing, and dahs that are 2 or 4.5 times a
-dit all decoded nothing. Very weak signals (SNR 0 dB or less), deep or slow
-fading with noise, signals that come and go, a carrier 100 Hz away, and
-5 WPM sending with noise also decoded poorly. Noise-only audio produced no
-decoded signal in 20 test files.
+The decoder now copies dahs that are 2 or 4.5 times a dit, 5 WPM sending
+with noise, a carrier 100 Hz away, and overlapping stations that are close
+together or unequal in level. A beginner fist, very sloppy hand timing, very
+weak signals (SNR 0 dB or less), deep or slow fading with noise, signals
+that come and go, a short second station, and short word gaps are still
+reported as known weak. Noise-only audio produced no decoded signal in 20
+test files.
 
 ### Sending later
 

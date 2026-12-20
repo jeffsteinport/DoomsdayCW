@@ -2,9 +2,8 @@
 // Copyright (C) 2026 Jeff Steinport
 //
 // This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
+// it under the terms of the GNU General Public License, version 3, as
+// published by the Free Software Foundation.
 //
 // This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -131,6 +130,18 @@ std::vector<double> bin_activity(const Spectrogram& s, size_t b0, size_t b1) {
     return act;
 }
 
+// Whole-file on/off contrast of one bin. A steady carrier stays loud, so this
+// stays small even when the combined detection score is high.
+double bin_contrast(const Spectrogram& s, double freq) {
+    int b = static_cast<int>(std::lround(freq / s.bin_hz));
+    b = std::clamp(b, 1, int(s.bins) - 2);
+    std::vector<float> col(s.frames);
+    for (size_t f = 0; f < s.frames; ++f) col[f] = s.at(f, size_t(b));
+    double hi = percentile(col, 0.85);
+    double lo = std::max<double>(percentile(col, 0.20), hi * 1e-4);
+    return db10(hi) - db10(lo);
+}
+
 std::vector<ChannelGuess> find_channels(const Spectrogram& s, const DecoderOptions& opt) {
     size_t b0 = std::max<size_t>(1, static_cast<size_t>(opt.min_freq_hz / s.bin_hz));
     size_t b1 = std::min(s.bins - 2, static_cast<size_t>(opt.max_freq_hz / s.bin_hz));
@@ -199,9 +210,17 @@ std::vector<ChannelGuess> find_channels(const Spectrogram& s, const DecoderOptio
         }
     }
     // Keep strongest peaks, suppressing neighbours closer than the separation.
+    // A steady carrier can outscore a keyed tone 100 Hz away because its
+    // median level stands above the surrounding spectrum. Drop those carriers
+    // before neighbour suppression so they cannot hide the CW tone.
     std::sort(peaks.begin(), peaks.end(), [](auto& a, auto& b) { return a.activity_db > b.activity_db; });
     std::vector<ChannelGuess> chosen;
     for (auto& p : peaks) {
+        if (bin_contrast(s, p.freq) < 4.0) {
+            if (debug_on())
+                std::fprintf(stderr, "skip steady peak %.1f Hz contrast %.1f dB\n", p.freq, bin_contrast(s, p.freq));
+            continue;
+        }
         bool close = false;
         for (auto& c : chosen)
             if (std::fabs(c.freq - p.freq) < opt.channel_separation_hz) close = true;
@@ -232,7 +251,8 @@ struct Envelope {
 // short moving average (~8 ms). Unlike an FFT window of ~21 ms, this keeps the
 // keying edges sharp enough for 40-50 WPM, where a dit is only 24-30 ms, while
 // still rejecting signals more than ~100 Hz away.
-Envelope channel_envelope(const std::vector<float>& x, const Spectrogram& s, double freq) {
+Envelope channel_envelope(const std::vector<float>& x, const Spectrogram& s, double freq,
+                          double cutoff_hz = 65.0) {
     Envelope e;
     e.p.assign(s.frames, 0);
     e.track.assign(s.frames, static_cast<float>(freq));
@@ -252,7 +272,7 @@ Envelope channel_envelope(const std::vector<float>& x, const Spectrogram& s, dou
     // more than ~120 Hz away. The cutoff is never below ~45 Hz so very slow CW
     // is unaffected and never above ~110 Hz.
     {
-        const double fc = 65.0;
+        const double fc = std::clamp(cutoff_hz, 28.0, 110.0);
         size_t n = static_cast<size_t>(4.0 * rate / fc) | 1;
         std::vector<double> h(n);
         double sum = 0;
@@ -367,6 +387,9 @@ std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, doubl
         double p = e.p[i];
         if (!on && p > hi) on = true;
         else if (on && p < lo) on = false;
+        // Dropout or deep fade: a window with almost no on/off contrast is not
+        // this station keying. Keep the gate well below a weak readable signal.
+        if (db10(sg) - db10(nz) < 2.6) on = false;
         // Squelch: once a station stops, leakage from other stations or filter
         // ringing can still cross the *local* threshold. Anything more than
         // 30 dB below this channel's own keyed level is not this station.
@@ -485,7 +508,11 @@ double initial_dit(const std::vector<Run>& runs) {
     double dit_marks = 0;
     auto tm = two_means(marks);
     if (tm.ok) {
-        dit_marks = (tm.c_lo + tm.c_hi / 3.0) / 2.0;
+        double ratio = tm.c_hi / std::max(tm.c_lo, 1e-9);
+        // Standard Morse keeps the original dit estimate. A clearly heavy or
+        // long dah uses the short-mark cluster as the dit.
+        if (ratio >= 1.55 && (ratio < 2.55 || ratio > 3.55) && ratio <= 6.0) dit_marks = tm.c_lo;
+        else dit_marks = (tm.c_lo + tm.c_hi / 3.0) / 2.0;
     } else {
         // All marks similar: either all dits or all dahs. Compare with the
         // shortest typical gap: intra-character gaps are 1 dit.
@@ -528,6 +555,39 @@ double robust_dit(const std::vector<Run>& runs) {
     return percentile(marks, 0.3);
 }
 
+// Dit estimate that ignores noise spikes. Used only as an extra clean-up
+// candidate, so ordinary copies keep the original dit estimate.
+double slow_dit(const std::vector<Run>& runs) {
+    std::vector<double> marks;
+    for (auto& r : runs)
+        if (r.on && r.dur_s >= 0.015) marks.push_back(r.dur_s);
+    if (marks.size() < 4) return 0;
+    double floor = 0.45 * percentile(marks, 0.35);
+    std::vector<double> kept;
+    for (double m : marks)
+        if (m >= floor) kept.push_back(m);
+    if (kept.size() < 4) return 0;
+    auto tm = two_means(kept);
+    if (tm.ok && tm.c_hi / tm.c_lo < 6.0) return tm.c_lo;
+    return percentile(kept, 0.35);
+}
+
+// Estimate the sender's dah/dit ratio from mark clusters. Standard Morse is
+// 3; a heavy hand may be near 2 and a long dah near 4.5.
+double estimate_dah_ratio(const std::vector<Run>& runs, double dit) {
+    std::vector<double> marks;
+    for (auto& r : runs)
+        if (r.on && r.dur_s >= 0.55 * dit) marks.push_back(r.dur_s);
+    auto tm = two_means(marks);
+    if (!tm.ok) return 3.0;
+    double ratio = tm.c_hi / std::max(tm.c_lo, 1e-6);
+    if (ratio < 1.55 || ratio > 6.0) return 3.0;
+    // Stick with the standard 3 unless the measured ratio is clearly a
+    // heavy or long dah. Small departures are usually noise or keying edges.
+    if (ratio > 2.55 && ratio < 3.55) return 3.0;
+    return ratio;
+}
+
 TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
     TimingResult res;
     // Drop leading/trailing silence.
@@ -539,7 +599,22 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
 
     double dit0 = initial_dit(runs);
     if (dit0 <= 0) return res;
-    if (debug_on()) std::fprintf(stderr, "initial dit %.1f ms\n", dit0 * 1000);
+    double dah_ratio = estimate_dah_ratio(runs, dit0);
+    // Standard sending keeps the usual dit/dah boundary of 2. A heavy hand
+    // with dahs near 2 dits needs a lower boundary, and a long dah can use a
+    // slightly higher one.
+    double dash_boundary = 2.0;
+    if (dah_ratio < 2.55) dash_boundary = 0.5 * (1.0 + dah_ratio);
+    else if (dah_ratio > 3.55) dash_boundary = std::min(2.4, 0.55 * dah_ratio);
+    // Word-gap threshold in dit units. Standard spacing is 3 vs 7, so 5 sits
+    // between them. Short word gaps near 4 dits need a lower threshold, but
+    // only when a longer gap cluster is actually present.
+    double word_thr = 5.0;
+    double char_gap_u = 3.0;
+    double word_gap_u = 7.0;
+    if (debug_on())
+        std::fprintf(stderr, "initial dit %.1f ms dah_ratio %.2f word_thr %.2f\n",
+                     dit0 * 1000, dah_ratio, word_thr);
 
     // The measured key-down runs are slightly longer than the true element
     // because of the analysis window and keying edges; key-up runs are
@@ -587,8 +662,10 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
                 if (g < 0.65 * dit && g > 0.25 * dit) {
                     double ratio = r.dur_s / g;
                     double ratio2 = i + 2 < runs.size() ? runs[i + 2].dur_s / g : 0;
-                    auto morse_ratio = [](double x) {
-                        return (x > 0.6 && x < 1.5) || (x > 2.4 && x < 3.8);
+                    auto morse_ratio = [&](double x) {
+                        if (dah_ratio > 2.55 && dah_ratio < 3.55)
+                            return (x > 0.6 && x < 1.5) || (x > 2.4 && x < 3.8);
+                        return (x > 0.6 && x < 1.5) || (x > 0.75 * dah_ratio && x < 1.35 * dah_ratio);
                     };
                     // Both the mark before the gap and the mark after it must
                     // look like 1 or 3 of the gap.
@@ -598,14 +675,15 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
             double u = r.dur_s / dit;
             // Fit against the *local* dit estimate so speed changes do not
             // look like bad timing.
-            fit_sum += std::min(u >= 2.0 ? std::fabs(u - 3) / 3 : std::fabs(u - 1), 1.0);
+            bool dash = u >= dash_boundary;
+            double target = dash ? dah_ratio : 1.0;
+            fit_sum += std::min(std::fabs(u - target) / target, 1.0);
             ++fit_n;
-            bool dash = u >= 2.0;
-            if (near(u, 2.0, 0.35)) char_unsure = true;
+            if (near(u, dash_boundary, 0.35)) char_unsure = true;
             pattern.push_back(dash ? '-' : '.');
             res.elements++;
             // Adapt the dit estimate towards this element.
-            double obs = dash ? r.dur_s / 3.0 : r.dur_s;
+            double obs = dash ? r.dur_s / dah_ratio : r.dur_s;
             if (u > 0.45 && u < 6.0) {  // ignore implausible outliers
                 dit += 0.25 * (obs - dit);
             }
@@ -651,13 +729,14 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
             double ug = std::max(u, u_next);
             if (ratio_word && ug >= 2.0) ug = std::max(ug, 5.0);
             {
-                double best = std::min({std::fabs(ug - 1), std::fabs(ug - 3) / 3, std::fabs(ug - 7) / 7,
-                                        ug > 7 ? (ug - 7) / 14 : 1e9});
+                double best = std::min({std::fabs(ug - 1), std::fabs(ug - char_gap_u) / char_gap_u,
+                                        std::fabs(ug - word_gap_u) / word_gap_u,
+                                        ug > word_gap_u ? (ug - word_gap_u) / (2 * word_gap_u) : 1e9});
                 fit_sum += std::min(best, 1.0);
                 ++fit_n;
             }
             if (near(ug, 2.0, 0.3)) char_unsure = true;       // element or character gap
-            if (ug >= 2.0 && near(ug, 5.0, 0.6)) char_unsure = true;  // character or word gap
+            if (ug >= 2.0 && near(ug, word_thr, 0.6)) char_unsure = true;  // character or word gap
             if (ug < 2.0) {
                 // intra-character gap
                 if (u > 0.4) {
@@ -668,13 +747,15 @@ TimingResult runs_to_text(const std::vector<Run>& runs_in, double frame_s) {
                     // this gap; otherwise it is probably a noise glitch.
                     double ratio = runs[i + 1].dur_s / r.dur_s;
                     double ratio0 = i > 0 && runs[i - 1].on ? runs[i - 1].dur_s / r.dur_s : 0;
-                    auto morse_ratio = [](double x) {
-                        return (x > 0.6 && x < 1.5) || (x > 2.4 && x < 3.8);
+                    auto morse_ratio = [&](double x) {
+                        if (dah_ratio > 2.55 && dah_ratio < 3.55)
+                            return (x > 0.6 && x < 1.5) || (x > 2.4 && x < 3.8);
+                        return (x > 0.6 && x < 1.5) || (x > 0.75 * dah_ratio && x < 1.35 * dah_ratio);
                     };
                     if (morse_ratio(ratio) && (ratio0 == 0 || morse_ratio(ratio0)))
                         dit += 0.5 * (r.dur_s - dit);
                 }
-            } else if (ug < 5.0) {
+            } else if (ug < word_thr) {
                 flush(r.start_s);
             } else {
                 flush(r.start_s);
@@ -766,6 +847,52 @@ double keying_similarity(const Spectrogram& s, const Envelope& a, const Envelope
     return cov / std::sqrt(va * vb);
 }
 
+// Subtract steady carriers so a tone ~100 Hz from a CW signal does not leak
+// into the CW envelope or hide the keyed tone during detection.
+std::vector<float> suppress_steady_carriers(const std::vector<float>& x, const Spectrogram& s,
+                                            const DecoderOptions& opt) {
+    size_t b0 = std::max<size_t>(1, static_cast<size_t>(opt.min_freq_hz / s.bin_hz));
+    size_t b1 = std::min(s.bins - 2, static_cast<size_t>(opt.max_freq_hz / s.bin_hz));
+    if (b1 <= b0 + 2 || s.frames < 20) return x;
+    std::vector<double> med(b1 - b0 + 1);
+    std::vector<float> col(s.frames);
+    for (size_t b = b0; b <= b1; ++b) {
+        for (size_t f = 0; f < s.frames; ++f) col[f] = s.at(f, b);
+        med[b - b0] = db10(percentile(col, 0.5));
+    }
+    std::vector<float> y = x;
+    const int near = std::max(2, static_cast<int>(std::lround(150.0 / s.bin_hz)));
+    const int far = std::max(near + 1, static_cast<int>(std::lround(400.0 / s.bin_hz)));
+    for (size_t i = 1; i + 1 < med.size(); ++i) {
+        if (!(med[i] >= med[i - 1] && med[i] > med[i + 1])) continue;
+        std::vector<double> around;
+        for (int d = -far; d <= far; ++d) {
+            if (std::abs(d) < near) continue;
+            long j = long(i) + d;
+            if (j >= 0 && j < long(med.size())) around.push_back(med[j]);
+        }
+        double prom = around.empty() ? 0.0 : med[i] - median(around);
+        double freq = double(b0 + i) * s.bin_hz;
+        double contrast = bin_contrast(s, freq);
+        if (prom < 8.0 || contrast > 3.8) continue;
+        // Least-squares amplitude of a steady tone at this frequency.
+        double re = 0, im = 0;
+        const double w = 2 * M_PI * freq / s.rate;
+        for (size_t n = 0; n < y.size(); ++n) {
+            re += y[n] * std::cos(w * n);
+            im -= y[n] * std::sin(w * n);
+        }
+        re *= 2.0 / double(y.size());
+        im *= 2.0 / double(y.size());
+        if (debug_on())
+            std::fprintf(stderr, "subtract carrier %.1f Hz prom %.1f contrast %.1f amp %.3f\n",
+                         freq, prom, contrast, std::hypot(re, im));
+        for (size_t n = 0; n < y.size(); ++n)
+            y[n] -= float(re * std::cos(w * n) - im * std::sin(w * n));
+    }
+    return y;
+}
+
 }  // namespace
 
 DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const DecoderOptions& opt) {
@@ -773,7 +900,9 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
     out.duration_s = sample_rate > 0 ? double(samples.size()) / sample_rate : 0;
     if (sample_rate <= 0 || samples.size() < static_cast<size_t>(sample_rate / 4)) return out;
 
-    Spectrogram s = make_spectrogram(samples, sample_rate);
+    Spectrogram s0 = make_spectrogram(samples, sample_rate);
+    std::vector<float> audio = suppress_steady_carriers(samples, s0, opt);
+    Spectrogram s = make_spectrogram(audio, sample_rate);
     auto chans = find_channels(s, opt);
     struct Cand {
         ChannelGuess guess;
@@ -787,7 +916,7 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
     for (auto& c : chans) {
         Cand cd;
         cd.guess = c;
-        cd.env = channel_envelope(samples, s, c.freq);
+        cd.env = channel_envelope(audio, s, c.freq);
         cd.runs = envelope_to_runs(s, cd.env, cd.contrast);
         cands.push_back(std::move(cd));
     }
@@ -824,6 +953,10 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
         double rough = ons.empty() ? 0.05 : percentile(ons, 0.3);
         rough = std::clamp(rough, 0.015, 0.2);
         deglitch(runs, 0.35 * rough);
+        // Slow CW with noise: the first pass can mistake spikes for the dit
+        // length. If the spike-resistant dit is much longer, drop the spikes.
+        double slow0 = slow_dit(runs);
+        if (slow0 >= 0.14 && slow0 > 1.6 * rough) deglitch(runs, 0.35 * slow0);
 
         if (debug_on()) {
             std::fprintf(stderr, "runs for %.1f Hz contrast %.1f:", c.freq, contrast);
@@ -837,11 +970,15 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
         // whose timing fits Morse best.
         if (t.fit_error > 0.10) {
             double d = robust_dit(runs);
+            double dslow = slow_dit(runs);
             std::vector<double> candidates;
             if (d > 0) candidates.push_back(0.45 * d);
+            if (dslow > 0 && (d <= 0 || dslow > 1.6 * d)) candidates.push_back(0.50 * dslow);
             for (double ms : {20.0, 30.0, 45.0, 60.0}) candidates.push_back(ms / 1000.0);
             for (double thr : candidates) {
-                if (d > 0 && thr > 0.7 * d) continue;  // would eat real dits
+                double dguard = d;
+                if (dslow > dguard) dguard = dslow;
+                if (dguard > 0 && thr > 0.7 * dguard) continue;  // would eat real dits
                 auto cleaned = runs;
                 deglitch(cleaned, thr);
                 TimingResult t2 = runs_to_text(cleaned, s.frame_s);
@@ -851,6 +988,56 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
                 if (t2.fit_error + 0.005 < t.fit_error && t2.elements >= 3) {
                     t = t2;
                     runs = cleaned;
+                }
+            }
+        }
+        // Weak or slow signals can still be poorly sliced after the 65 Hz
+        // envelope filter. Retry with a narrower filter when the first copy
+        // does not fit Morse and the estimated speed leaves room to narrow.
+        if (t.fit_error > 0.13 || t.elements < 8) {
+            double wpm_guess = t.wpm;
+            if (wpm_guess <= 0) {
+                double d = robust_dit(runs);
+                if (d > 0) wpm_guess = 1.2 / d;
+            }
+            if (wpm_guess > 0 && wpm_guess < 32.0) {
+                double fc = wpm_guess <= 8.0 ? 30.0 : (wpm_guess <= 16.0 ? 36.0 : 45.0);
+                Envelope env2 = channel_envelope(audio, s, c.freq, fc);
+                double contrast2 = 0;
+                auto runs2 = envelope_to_runs(s, env2, contrast2);
+                std::vector<double> ons2;
+                for (auto& r : runs2) if (r.on) ons2.push_back(r.dur_s);
+                double rough2 = ons2.empty() ? 0.05 : percentile(ons2, 0.3);
+                rough2 = std::clamp(rough2, 0.015, 0.2);
+                deglitch(runs2, 0.35 * rough2);
+                TimingResult t2 = runs_to_text(runs2, s.frame_s);
+                if (t2.fit_error > 0.10) {
+                    double d = robust_dit(runs2);
+                    double dslow = slow_dit(runs2);
+                    std::vector<double> thrs;
+                    if (d > 0) thrs.push_back(0.45 * d);
+                    if (dslow > 0 && (d <= 0 || dslow > 1.6 * d)) thrs.push_back(0.50 * dslow);
+                    for (double ms : {20.0, 30.0, 45.0, 60.0}) thrs.push_back(ms / 1000.0);
+                    for (double thr : thrs) {
+                        double dguard = std::max(d, dslow);
+                        if (dguard > 0 && thr > 0.7 * dguard) continue;
+                        auto cleaned = runs2;
+                        deglitch(cleaned, thr);
+                        TimingResult t3 = runs_to_text(cleaned, s.frame_s);
+                        if (t3.fit_error + 0.005 < t2.fit_error && t3.elements >= 3) {
+                            t2 = t3;
+                            runs2 = cleaned;
+                        }
+                    }
+                }
+                if (debug_on())
+                    std::fprintf(stderr, "narrow retry %.1f Hz fc %.0f fit %.3f -> %.3f contrast %.1f\n",
+                                 c.freq, fc, t.fit_error, t2.fit_error, contrast2);
+                if (t2.elements >= 3 && t2.fit_error + 0.002 < t.fit_error) {
+                    t = t2;
+                    runs = runs2;
+                    contrast = contrast2;
+                    cd.env = std::move(env2);
                 }
             }
         }

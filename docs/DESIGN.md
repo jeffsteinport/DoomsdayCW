@@ -44,13 +44,13 @@ Text is converted to a keying timeline using standard Morse spacing
 
 ## Known limitations
 
-- Weak signals: good to about 6 dB SNR (500 Hz bandwidth); around 3 dB results
-  are partial or rejected; at 0 dB and below signals are usually not detected.
-- Simultaneous signals are separated reliably when clean. With noise, a second
-  signal close in frequency or weaker may be missed.
-- Deep fading combined with noise (e.g. QSB depth 0.9 with 10 dB SNR) can lose
-  the signal during fades.
+- Weak signals: good to about 3 dB SNR (500 Hz bandwidth); at 0 dB and below
+  signals are usually not detected.
+- Simultaneous signals are separated when clean, and often when the stations
+  are close or unequal. A second station that sends only briefly may be missed.
+- Deep fading combined with noise can still lose characters during fades.
 - Very noisy audio can add a stray "E" from a noise burst at the start or end.
-- Hand-sent (fist) timing and Farnsworth spacing are not specifically handled.
+- Nonstandard dah lengths are decoded. A beginner or sloppy fist, and short
+  word gaps, are still unreliable.
 - Offline only: the whole recording is processed at once. Streaming/real-time
   decoding, radio I/O, TX and the web UI are future phases.
