@@ -1,0 +1,16 @@
+# Build output
+build/
+build-*/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+
+# Generated audio
+*.wav
+
+# Editor files
+*~
+*.swp
+.vscode/
+.idea/
