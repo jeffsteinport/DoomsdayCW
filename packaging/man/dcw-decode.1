@@ -7,8 +7,10 @@ dcw-decode \- multi-channel, adaptive-speed CW decoder for WAV files
 .RI [ options ]
 .SH DESCRIPTION
 .B dcw-decode
-reads a WAV file and prints the raw decoded text for every CW signal found
-in the passband. Nothing is rewritten or corrected.
+reads a WAV recording and prints the raw decoded text for every Morse code
+(CW) signal found. Nothing is rewritten or corrected. For live listening,
+use
+.BR dcw-station (1).
 .SH OPTIONS
 .TP
 .BI \-\-min-freq " HZ"

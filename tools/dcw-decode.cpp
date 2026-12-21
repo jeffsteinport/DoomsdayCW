@@ -27,18 +27,22 @@ namespace {
 
 void usage() {
     std::cout <<
-R"(dcw-decode - multi-channel CW decoder (DoomsdayCW)
+R"(dcw-decode - decode Morse code (CW) from a WAV recording
 
 Usage: dcw-decode FILE.wav [options]
+
+Reads a WAV file and prints the raw decoded text for every Morse signal
+found. Nothing is rewritten or corrected. For live listening, use
+dcw-station instead.
 
   --min-freq HZ     lowest tone to search for (default 200)
   --max-freq HZ     highest tone to search for (default 3000)
   --max-channels N  maximum simultaneous signals (default 6)
-  --speed-track     also print speed-tracked segments
+  --speed-track     also print the speed of each part of the message
   -h, --help        show this help
 
-Output: one block per detected CW signal, with tone frequency, estimated
-speed and the raw decoded text. Nothing is rewritten or corrected.
+Output: one block per detected signal, with tone pitch, estimated speed
+in words per minute, and the raw decoded text.
 )";
 }
 

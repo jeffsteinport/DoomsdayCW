@@ -27,9 +27,12 @@ namespace {
 
 void usage() {
     std::cout <<
-R"(dcw-gen - synthetic CW audio generator (DoomsdayCW)
+R"(dcw-gen - make a WAV recording of Morse code (CW) for testing
 
 Usage: dcw-gen -o OUT.wav [options]
+
+Writes a WAV file you can decode with dcw-decode or play into dcw-station
+with --wav. No radio is needed.
 
 Signal options (apply to the main signal):
   -t, --text TEXT        message to send (default "CQ CQ DE TEST")

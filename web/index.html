@@ -84,7 +84,7 @@
 <header>
   <h1>DoomsdayCW</h1>
   <span class="pill">listening to <b id="src">…</b></span>
-  <span class="pill">local model <b id="llm">…</b></span>
+  <span class="pill" title="Optional. The plain-English reading does not need this.">optional cleanup model <b id="llm">…</b></span>
   <span class="pill">messages received <b id="count">0</b></span>
   <span class="pill">your call sign: <b id="call">…</b></span>
   <span class="pill" id="txpill">Sending: off</span>
@@ -402,7 +402,7 @@
     document.getElementById('count').textContent = list.length;
     tb.innerHTML = list.map(b =>
       '<tr><td class="meta">' + esc(b.time_zone || b.time_local) + '<br>' + esc(b.time_utc || '') + '</td>' +
-      '<td class="meta">' + Math.round(b.tone_hz) + ' Hz<br>' + b.wpm.toFixed(0) + ' WPM</td>' +
+      '<td class="meta">tone ' + Math.round(b.tone_hz) + ' Hz<br>' + b.wpm.toFixed(0) + ' words/min</td>' +
       '<td class="raw mono">' + esc(b.raw_text) + (b.marked_text && b.marked_text !== b.raw_text ? '<br><span class="muted" style="font-size:12px">unsure: </span>' + esc(b.marked_text) : '') + '<br><audio controls preload="metadata" src="api/audio?id=' + b.id + '" style="height:28px; max-width:220px"></audio></td>' +
       '<td class="llm mono">' + llmCell(b) + '</td>' +
       '<td class="sugg">' + suggCell(b) + '</td></tr>').join('');
@@ -435,7 +435,7 @@
     if (!list.length) { el.innerHTML = '<span class="muted">nothing being copied</span>'; return; }
     el.innerHTML = list.map(l =>
       '<div class="row"><span class="tag"><span class="dot' + (l.sending ? ' on' : '') + '"></span>' +
-      Math.round(l.tone_hz) + ' Hz · ' + l.wpm.toFixed(0) + ' WPM</span><span>' + esc(l.text) +
+      'tone ' + Math.round(l.tone_hz) + ' Hz · ' + l.wpm.toFixed(0) + ' words/min</span><span>' + esc(l.text) +
       (l.marked && l.marked !== l.text ? ' <span class="muted">(unsure: ' + esc(l.marked) + ')</span>' : '') + '</span></div>').join('');
   }
 
@@ -938,7 +938,7 @@
   const glossary = [['CQ','calling any station'],['DE','from'],['K','over (go ahead)'],['KN','over, only the station called'],
     ['SK','end of contact'],['AR','end of message'],['R','received'],['TNX','thanks'],['TU','thank you'],['FER','for'],['UR','your'],
     ['RST','signal report (readability, strength, tone)'],['599','a very good signal report'],['NAME','my name is'],['QTH','my location is'],
-    ['HW?','how are you copying?'],['73','best regards'],['88','love and kisses'],['GM','good morning'],['GE','good evening'],['GN','good night'],
+    ['HW?','how are you copying?'],['BT','break (new sentence)'],['73','best regards'],['88','love and kisses'],['GM','good morning'],['GE','good evening'],['GN','good night'],
     ['PSE','please'],['AGN','again (please repeat)'],['ES','and'],['HR','here'],['WX','weather'],['PWR','power'],['ANT','antenna'],
     ['QRZ','who is calling me?'],['QSL','I confirm receipt'],['QRM','interference from other stations'],['QRN','static noise'],
     ['QSB','fading signal'],['QRP','low power'],['QRS','send slower'],['QRQ','send faster'],['BK','back to you']];

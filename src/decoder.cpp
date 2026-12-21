@@ -422,10 +422,53 @@ Envelope channel_envelope(const std::vector<float>& x, const Spectrogram& s, dou
     return e;
 }
 
+// Moving-average smooth of the keyed envelope. Used only on weak-signal
+// retries: noise otherwise chops marks into short spikes. The window is kept
+// short enough for ~20 WPM dits and is not applied to ordinary copies.
+void smooth_envelope(Envelope& e, int half_frames) {
+    if (half_frames <= 0 || e.p.size() < 3) return;
+    std::vector<float> o(e.p.size());
+    for (size_t i = 0; i < e.p.size(); ++i) {
+        double sum = 0;
+        int n = 0;
+        long lo = long(i) - half_frames, hi = long(i) + half_frames;
+        if (lo < 0) lo = 0;
+        if (hi >= long(e.p.size())) hi = long(e.p.size()) - 1;
+        for (long j = lo; j <= hi; ++j) { sum += e.p[size_t(j)]; ++n; }
+        o[i] = float(sum / std::max(1, n));
+    }
+    e.p.swap(o);
+}
+
+// Dit estimate from envelope autocorrelation. Noise spikes make the sliced
+// marks look much too short, but a keyed tone still repeats at about two
+// dits (mark plus element gap). Used only to decide whether a weak copy
+// should be retried with a narrower filter.
+double envelope_dit(const Envelope& e, double frame_s) {
+    const size_t n = e.p.size();
+    if (n < 80 || frame_s <= 0) return 0;
+    double mean = 0;
+    for (float v : e.p) mean += v;
+    mean /= double(n);
+    const int min_lag = std::max(2, int(std::lround(0.020 / frame_s)));
+    const int max_lag = std::min(int(n / 4), int(std::lround(0.28 / frame_s)));
+    double best = -1e9;
+    int best_lag = 0;
+    for (int lag = min_lag; lag <= max_lag; ++lag) {
+        double acc = 0;
+        for (size_t i = 0; i + size_t(lag) < n; ++i)
+            acc += (double(e.p[i]) - mean) * (double(e.p[i + size_t(lag)]) - mean);
+        if (acc > best) { best = acc; best_lag = lag; }
+    }
+    if (best_lag <= 0 || best <= 0) return 0;
+    // Peak lag is typically one mark-plus-gap, about 2 dits.
+    return 0.5 * best_lag * frame_s;
+}
+
 // Convert an envelope to key-down/key-up runs using locally adaptive
 // thresholds (so slow fading does not move the signal across a fixed level).
 std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, double& contrast_db,
-                                double contrast_gate_db = 2.6) {
+                                double contrast_gate_db = 2.6, double median_s = 0.0075) {
     const size_t n = e.p.size();
     std::vector<Run> runs;
     if (n < 10) return runs;
@@ -503,7 +546,7 @@ std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, doubl
     // shorter than ~7 ms are removed, while real elements (>= 20 ms even at
     // 60 WPM) survive.
     {
-        const long K = std::max(1L, std::lround(0.0075 / s.frame_s));
+        const long K = std::max(1L, std::lround(median_s / s.frame_s));
         std::vector<char> filt(state);
         std::vector<int> cnt;
         for (long i = 0; i < long(n); ++i) {
@@ -1092,6 +1135,42 @@ bool has_long_gap(const std::vector<Run>& runs, double min_s) {
     return false;
 }
 
+// Drop the first or last character's runs. Dropouts often cut a letter in
+// half, which spoils the timing of an otherwise readable piece.
+std::vector<Run> trim_piece_edge(const std::vector<Run>& piece, bool trim_front, bool trim_back) {
+    std::vector<Run> r = piece;
+    auto drop_front_char = [&]() {
+        size_t i = 0;
+        while (i < r.size() && !r[i].on) ++i;
+        while (i < r.size() && r[i].on) ++i;          // first mark
+        while (i < r.size() && !r[i].on && r[i].dur_s < 0.18) ++i;  // element gaps
+        if (i < r.size() && r[i].on) {
+            // still inside the same character: keep walking marks separated by short gaps
+            while (i < r.size()) {
+                if (r[i].on) { ++i; continue; }
+                if (r[i].dur_s < 0.18) { ++i; continue; }
+                break;
+            }
+        }
+        if (i > 0 && i < r.size()) r.erase(r.begin(), r.begin() + long(i));
+    };
+    auto drop_back_char = [&]() {
+        if (r.empty()) return;
+        size_t i = r.size();
+        while (i > 0 && !r[i - 1].on) --i;
+        while (i > 0 && r[i - 1].on) --i;
+        while (i > 0 && !r[i - 1].on && r[i - 1].dur_s < 0.18) --i;
+        if (i > 0 && i < r.size()) r.erase(r.begin() + long(i), r.end());
+    };
+    if (trim_front) drop_front_char();
+    if (trim_back) drop_back_char();
+    return r;
+}
+
+bool piece_ok(const TimingResult& t) {
+    return t.elements >= 3 && t.fit_error <= 0.13 && t.unknown * 3 <= t.elements && !t.text.empty();
+}
+
 // Decode pieces separated by long silences. Dropouts leave ~1 s gaps that
 // chop characters; each remaining piece can still fit Morse on its own.
 TimingResult decode_gap_pieces(const std::vector<Run>& runs, double frame_s, double gap_s) {
@@ -1106,7 +1185,19 @@ TimingResult decode_gap_pieces(const std::vector<Run>& runs, double frame_s, dou
         if (piece.size() < 5) { piece.clear(); return; }
         std::vector<Run> kept;
         TimingResult t = decode_runs(piece, frame_s, &kept);
-        if (t.elements >= 3 && t.fit_error <= 0.13 && t.unknown * 3 <= t.elements && !t.text.empty()) {
+        if (!piece_ok(t)) {
+            TimingResult best = t;
+            for (int mode = 1; mode <= 3; ++mode) {
+                auto trimmed = trim_piece_edge(piece, mode & 1, mode & 2);
+                if (trimmed.size() < 5) continue;
+                TimingResult t2 = decode_runs(trimmed, frame_s);
+                if (piece_ok(t2) && (!piece_ok(best) || t2.elements > best.elements ||
+                    (t2.elements == best.elements && t2.fit_error < best.fit_error)))
+                    best = t2;
+            }
+            t = best;
+        }
+        if (piece_ok(t)) {
             if (!text.empty()) { text += ' '; marked += ' '; }
             text += t.text;
             marked += t.marked;
@@ -1384,11 +1475,26 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
         // Weak or slow signals can still be poorly sliced after the 65 Hz
         // envelope filter. Retry with a narrower filter when the first copy
         // does not fit Morse and the estimated speed leaves room to narrow.
+        // Noise spikes can make the first speed look far too high; a
+        // spike-resistant dit estimate is used so a weak 20 WPM signal still
+        // gets the narrower retry.
         if (t.fit_error > 0.13 || t.elements < 8) {
             double wpm_guess = t.wpm;
             if (wpm_guess <= 0) {
                 double d = robust_dit(runs);
                 if (d > 0) wpm_guess = 1.2 / d;
+            }
+            double dslow = slow_dit(runs);
+            if (dslow > 0) {
+                double wslow = 1.2 / dslow;
+                if (wpm_guess <= 0 || (wpm_guess > 36.0 && wslow < 32.0) ||
+                    (t.fit_error > 0.18 && wslow + 4.0 < wpm_guess))
+                    wpm_guess = wslow;
+            }
+            double denv = envelope_dit(cd.env, s.frame_s);
+            if (denv > 0.035 && denv < 0.20) {
+                double wenv = 1.2 / denv;
+                if (wpm_guess <= 0 || wpm_guess > 36.0) wpm_guess = wenv;
             }
             if (wpm_guess > 0 && wpm_guess < 32.0) {
                 double fc = wpm_guess <= 8.0 ? 30.0 : (wpm_guess <= 16.0 ? 36.0 : 45.0);
@@ -1442,27 +1548,100 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
             if (j == ci || dup[j]) continue;
             if (cands[j].guess.activity_db > c.activity_db + 8.0) weaker_image = true;
         }
+        Envelope env_orig = cd.env;
         if (t.fit_error > 0.13 && !weaker_image) {
             double wpm_guess = t.wpm;
             if (wpm_guess <= 0) {
                 double d = robust_dit(runs);
                 if (d > 0) wpm_guess = 1.2 / d;
             }
-            if (wpm_guess <= 0 || wpm_guess < 28.0) {
+            double dslow = slow_dit(runs);
+            if (dslow > 0) {
+                double wslow = 1.2 / dslow;
+                if (wpm_guess <= 0 || (wpm_guess > 36.0 && wslow < 32.0) ||
+                    (t.fit_error > 0.18 && wslow + 4.0 < wpm_guess))
+                    wpm_guess = wslow;
+            }
+            double denv = envelope_dit(env_orig, s.frame_s);
+            if (denv > 0.035 && denv < 0.20) {
+                double wenv = 1.2 / denv;
+                if (wpm_guess <= 0 || wpm_guess > 36.0) wpm_guess = wenv;
+            }
+            bool weakish = contrast < 15.0;
+            Envelope env_weak;
+            bool have_weak_env = false;
+            if (wpm_guess <= 0 || wpm_guess < 28.0 || weakish) {
                 for (double fc : {32.0, 28.0}) {
+                    for (int smooth : {0, 4, 6, 8}) {
+                    if (smooth && contrast >= 15.0) continue;
                     Envelope env2 = channel_envelope(audio, s, c.freq, fc);
+                    if (smooth) smooth_envelope(env2, smooth);
                     double contrast2 = 0;
-                    auto runs2 = envelope_to_runs(s, env2, contrast2);
+                    auto runs2 = envelope_to_runs(s, env2, contrast2, 2.6, smooth ? 0.0125 : 0.0075);
                     std::vector<Run> kept;
                     TimingResult t2 = decode_runs(runs2, s.frame_s, &kept);
-                    if (debug_on())
-                        std::fprintf(stderr, "weak retry %.1f Hz fc %.0f fit %.3f -> %.3f\n",
-                                     c.freq, fc, t.fit_error, t2.fit_error);
-                    if (t2.elements >= 3 && t2.fit_error + 0.002 < t.fit_error) {
+                    if (t2.fit_error > 0.13 && t2.wpm >= 8.0 && t2.wpm <= 32.0) {
+                        double dit = 1.2 / t2.wpm;
+                        auto cleaned = kept.empty() ? runs2 : kept;
+                        deglitch(cleaned, 0.40 * dit);
+                        TimingResult t3 = runs_to_text(cleaned, s.frame_s);
+                        if (t3.elements >= 3 && t3.fit_error + 0.002 < t2.fit_error) {
+                            t2 = t3;
+                            kept = cleaned;
+                        }
+                    }
+                    if (debug_on()) {
+                        std::fprintf(stderr, "weak retry %.1f Hz fc %.0f smooth %d fit %.3f -> %.3f wpm %.1f text '%s'\n",
+                                     c.freq, fc, smooth, t.fit_error, t2.fit_error, t2.wpm, t2.text.c_str());
+                    }
+                    if (t2.elements >= 3 && t2.wpm >= 6.0 && t2.wpm <= 40.0 &&
+                        t2.fit_error + 0.002 < t.fit_error) {
                         t = t2;
                         runs = kept;
                         contrast = contrast2;
-                        cd.env = std::move(env2);
+                        env_weak = env2;
+                        have_weak_env = true;
+                        // Keep the unsmoothed envelope for later fade/dropout
+                        // splits unless this retry already fits Morse.
+                        if (t2.fit_error <= 0.13) cd.env = env2;
+                    }
+                    if (t.fit_error <= 0.13) break;
+                    }
+                    if (t.fit_error <= 0.13) break;
+                }
+            }
+            // If a weak retry found a plausible speed but the copy still does
+            // not fit Morse, integrate the envelope over about half a dit.
+            if (t.fit_error > 0.13 && t.wpm >= 8.0 && t.wpm <= 28.0 && contrast < 15.0) {
+                double dit = 1.2 / t.wpm;
+                int half = std::max(3, int(std::lround(0.28 * dit / s.frame_s)));
+                for (double fc : {32.0, 28.0, 24.0}) {
+                    Envelope env2 = channel_envelope(audio, s, c.freq, fc);
+                    smooth_envelope(env2, half);
+                    double contrast2 = 0;
+                    auto runs2 = envelope_to_runs(s, env2, contrast2, 2.6, 0.0125);
+                    std::vector<Run> kept;
+                    TimingResult t2 = decode_runs(runs2, s.frame_s, &kept);
+                    if (t2.fit_error > 0.13 && t2.wpm >= 8.0 && t2.wpm <= 32.0) {
+                        auto cleaned = kept.empty() ? runs2 : kept;
+                        deglitch(cleaned, 0.40 * (1.2 / t2.wpm));
+                        TimingResult t3 = runs_to_text(cleaned, s.frame_s);
+                        if (t3.elements >= 3 && t3.fit_error + 0.002 < t2.fit_error) {
+                            t2 = t3;
+                            kept = cleaned;
+                        }
+                    }
+                    if (debug_on())
+                        std::fprintf(stderr, "matched retry %.1f Hz fc %.0f half %d fit %.3f -> %.3f text '%s'\n",
+                                     c.freq, fc, half, t.fit_error, t2.fit_error, t2.text.c_str());
+                    if (t2.elements >= 3 && t2.wpm >= 6.0 && t2.wpm <= 40.0 &&
+                        t2.fit_error + 0.002 < t.fit_error) {
+                        t = t2;
+                        runs = kept;
+                        contrast = contrast2;
+                        env_weak = env2;
+                        have_weak_env = true;
+                        if (t2.fit_error <= 0.13) cd.env = env2;
                     }
                     if (t.fit_error <= 0.13) break;
                 }
@@ -1505,6 +1684,7 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
                              t.unknown * 8 <= t.elements && t.elements >= 16 &&
                              !has_long_gap(runs, 0.85) && marks_look_like_morse(runs);
             if (t.fit_error > 0.13 && !keep_hand) {
+                cd.env = env_orig;
                 TimingResult best;
                 best.fit_error = 1e9;
                 auto consider = [&](const TimingResult& t2) {
@@ -1522,6 +1702,17 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
                         std::fprintf(stderr, "segment retry %.1f Hz gate %.1f fit %.3f text '%s'\n",
                                      c.freq, gate, t2.fit_error, t2.text.c_str());
                     consider(t2);
+                }
+                if (have_weak_env) {
+                    TimingResult tlevw = decode_level_segments(s, env_weak);
+                    consider(tlevw);
+                    for (double gate : {6.0, 8.0, 11.0}) {
+                        TimingResult t2 = decode_present_segments(s, env_weak, gate);
+                        if (debug_on())
+                            std::fprintf(stderr, "weak segments %.1f Hz gate %.1f fit %.3f text '%s'\n",
+                                         c.freq, gate, t2.fit_error, t2.text.c_str());
+                        consider(t2);
+                    }
                 }
                 if (best.elements >= 6) t = best;
             }

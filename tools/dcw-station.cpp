@@ -112,30 +112,35 @@ struct Options {
 
 void usage() {
     std::cout <<
-R"(dcw-station - DoomsdayCW Phase 2 offline test bench
+R"(dcw-station - listen to Morse code (CW) and show the decoded text
 
 Usage: dcw-station [source] [options]
 
+This program decodes Morse code as the audio arrives and serves a web page.
+After it starts, open http://localhost:8073/ in a browser. The raw decoded
+text is always shown. A plain-English reading of common abbreviations is
+shown beside it.
+
 Sources (pick one):
   --wav FILE        play a WAV file back in real time and decode it live
-  --alsa [DEVICE]   capture from an ALSA device (default "default")
-  --demo            generate synthetic CW continuously (no radio, no file)
-  --sim-band        simulated 20 m CW band; tones follow the radio dial
+  --alsa [DEVICE]   listen to a sound card or radio USB audio (default "default")
+  --demo            practise with built-in sample Morse; no radio needed
+  --sim-band        simulated 20 m Morse band; tones follow the radio dial
 
 Options:
   --loop            repeat the WAV file
   --fast            play the WAV as fast as possible (for testing)
-  --port N          web UI port (default 8073)
-  --bind ADDR       bind address (default 0.0.0.0, reachable from the LAN)
-  --db FILE         SQLite log (default doomsdaycw.sqlite, ":memory:" allowed)
-  --model FILE      GGUF model for cleanup/translation (default: search models/)
-  --no-llm          do not use a language model
-  --threads N       threads for the language model
+  --port N          web page port (default 8073)
+  --bind ADDR       bind address (default 0.0.0.0, reachable from the local network)
+  --db FILE         log file (default doomsdaycw.sqlite, ":memory:" allowed)
+  --model FILE      optional model file for an extra cleanup line (default: search models/)
+  --no-llm          do not use the optional model file
+  --threads N       threads for the optional model
   --config FILE     station config (default ~/.config/doomsdaycw/config)
-  --rig-model NAME  Hamlib radio model, e.g. ftdx10 or dummy (overrides config)
-  --rig-device PATH CAT serial port (overrides config)
-  --rig-baud N      CAT serial speed (overrides config)
-  --audio-dir DIR   where received burst audio is saved (default <db name>-audio)
+  --rig-model NAME  radio model, e.g. ftdx10 or dummy (overrides config)
+  --rig-device PATH radio control serial port (overrides config)
+  --rig-baud N      radio control serial speed (overrides config)
+  --audio-dir DIR   where received message audio is saved (default <db name>-audio)
   --enable-tx       allow sending (off by default), including from the web page
   --tx-lockout      hard transmit lockout: nothing is sent even with --enable-tx
   --relay           store received messages and forward them later (off by default)
@@ -144,13 +149,13 @@ Options:
   --key-device PATH serial port whose DTR or RTS keys the radio (overrides config)
   --key-line dtr|rts which line keys (default dtr, or config)
   --invert-key      key when the line is low instead of high
-  --exit-after      exit when the WAV file (or demo) ends and the model is idle
+  --exit-after      exit when the WAV file (or demo) ends
   --min-freq HZ     lowest tone to search for (default 200)
   --max-freq HZ     highest tone to search for (default 3000)
   -h, --help        show this help
 
-Open http://<this computer>:8073/ in a browser on the PC or on a phone on the
-same network. Nothing is keyed unless --enable-tx is given.
+Open http://localhost:8073/ on this computer, or http://<this computer>:8073/
+from a phone on the same network. Nothing is sent unless --enable-tx is given.
 )";
 }
 
@@ -1690,7 +1695,7 @@ int main(int argc, char** argv) {
         std::cerr << "dcw-station: " << e.what() << "\n";
         return 1;
     }
-    std::printf("DoomsdayCW station (Phase 2 test bench)\n");
+    std::printf("DoomsdayCW station: listening for Morse code (CW)\n");
     std::printf("source: %s, %d Hz\n", source_name.c_str(), rate);
     std::printf("database: %s\n", store->path().c_str());
     std::printf("web UI: http://localhost:%d/", http.port());

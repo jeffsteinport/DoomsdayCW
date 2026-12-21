@@ -52,7 +52,7 @@ void on_signal(int) { g_abort = true; }
 
 void usage() {
     std::cout <<
-R"(dcw-rig - DoomsdayCW Phase 3 radio control (Hamlib CAT) and keyboard CW sending
+R"(dcw-rig - control a radio and send Morse code from typed English
 
 Usage:
   dcw-rig cat [rig options] [actions]
@@ -62,16 +62,19 @@ Usage:
   dcw-rig replies [--config FILE] HEARD...
   dcw-rig config [--config FILE]
 
+Radio control talks to the radio over a serial cable. "cat" means that
+control link. Sending stays off unless --enable-tx is given.
+
 Rig options (cat):
-  --model NAME|NUM   Hamlib model: dummy, ftdx10, or a model number (default dummy)
-  --rig-device PATH  serial port for CAT, e.g. /dev/ttyUSB0
-  --baud N           CAT serial speed (default: the model's default)
+  --model NAME|NUM   radio model: dummy, ftdx10, or a model number (default dummy)
+  --rig-device PATH  serial port for radio control, e.g. /dev/ttyUSB0
+  --baud N           serial speed (default: the model's default)
 
 Actions (cat), done in this order:
   --set-freq HZ      set the frequency
   --set-mode MODE    set the mode, e.g. CW, CWR, USB
-  --set-ptt on|off   set PTT; "on" needs --enable-tx
-  --status           read and print frequency, mode and PTT (default action)
+  --set-ptt on|off   start or stop transmitting; "on" needs --enable-tx
+  --status           read and print frequency, mode and transmit state (default)
 
 Station config (preview, send, replies, config):
   --config FILE      config file (default ~/.config/doomsdaycw/config)

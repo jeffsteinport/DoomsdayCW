@@ -276,7 +276,7 @@ const std::map<std::string, std::string>& expansion_table() {
         {"73", "best regards"}, {"88", "love and kisses"}, {"VY73", "best regards"},
         // Turn-taking and ending
         {"K", "over"}, {"KN", "over, only the called station"}, {"BK", "back to you"},
-        {"BTU", "back to you"}, {"SK", "end of contact"}, {"AR", "end of message"},
+        {"BT", "break"}, {"BTU", "back to you"}, {"SK", "end of contact"}, {"AR", "end of message"},
         {"CL", "closing station"}, {"AS", "please wait"},
         // Common Q-codes
         {"QRM", "interference from other stations"}, {"QRN", "static noise"},
@@ -399,7 +399,7 @@ const std::map<std::string, std::vector<std::string>>& expansions() {
         {"CQ", {"calling", "any", "station"}}, {"OP", {"operator"}}, {"WX", {"weather"}}, {"ANT", {"antenna"}},
         {"HR", {"here"}}, {"ES", {"and"}}, {"AGN", {"again"}}, {"FB", {"fine", "business"}},
         {"CUL", {"see", "you", "later"}}, {"NW", {"now"}}, {"WID", {"with"}}, {"VY", {"very"}},
-        {"BTU", {"back", "to", "you"}}, {"QRZ", {"who", "is", "calling"}}, {"QSL", {"acknowledge", "confirmed"}},
+        {"BT", {"break"}}, {"BTU", {"back", "to", "you"}}, {"QRZ", {"who", "is", "calling"}}, {"QSL", {"acknowledge", "confirmed"}},
         {"SRI", {"sorry"}}, {"GL", {"good", "luck"}}, {"CPY", {"copy"}}, {"SIG", {"signal"}},
         {"PWR", {"power"}}, {"BK", {"back", "to", "you", "break"}}};
     return e;

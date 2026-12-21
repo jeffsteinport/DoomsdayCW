@@ -7,12 +7,12 @@ dcw-station \- live CW decoder, log, and local web interface
 .RI [ options ]
 .SH DESCRIPTION
 .B dcw-station
-decodes CW as audio arrives and serves a local web page on port 8073.
-Open
+listens for Morse code (CW) as audio arrives and serves a local web page
+on port 8073. After it starts, open
 .B http://localhost:8073/
 on the computer, or
 .BI http:// <computer's LAN address> :8073/
-from a phone on the same network.
+from a phone on the same network. The raw decoded text is always shown.
 .PP
 The raw decoded CW is always shown. A plain-English reading is made from a
 fixed abbreviation table and does not need a language model. An optional

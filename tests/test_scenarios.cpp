@@ -272,6 +272,7 @@ int main() {
     run("weak_snr6", "weak: SNR 6 dB, 20 WPM", plain(20, 600, 6), 80, true);
     run("weak_snr3", "very weak: SNR 3 dB, 20 WPM", plain(20, 600, 3), 60, true);
     run("weak_snr0", "extremely weak: SNR 0 dB, 20 WPM", plain(20, 600, 0), 0, false);
+    run("weak_snr-1", "below the noise: SNR -1 dB, 20 WPM", plain(20, 600, -1), 0, false);
     run("weak_snr-3", "below the noise: SNR -3 dB, 20 WPM", plain(20, 600, -3), 0, false);
 
     // Fading.
@@ -286,6 +287,10 @@ int main() {
         [](uint64_t seed) { auto a = gen(kMsg, 20, 600, 10, seed); dropouts(a, 3.0, 2.0); return a; }, 0, false);
     run("dropout_1.5s_1s", "comes and goes: 1.5 s present, 1 s gone, repeating, SNR 10 dB",
         [](uint64_t seed) { auto a = gen(kMsg, 20, 600, 10, seed); dropouts(a, 1.5, 1.0); return a; }, 0, false);
+    run("dropout_2s_1s_snr6", "comes and goes: 2 s present, 1 s gone, repeating, SNR 6 dB",
+        [](uint64_t seed) { auto a = gen(kMsg, 20, 600, 6, seed); dropouts(a, 2.0, 1.0); return a; }, 0, false);
+    run("fading_deep_snr6", "deep fading to zero (depth 1.0, 4 s cycle), SNR 6 dB",
+        plain(20, 600, 6, 1.0, 4), 0, false);
 
     // Tone pitches.
     for (double tone : {350.0, 500.0, 800.0, 1200.0, 2000.0}) {

@@ -45,13 +45,15 @@ Text is converted to a keying timeline using standard Morse spacing
 ## Known limitations
 
 - Weak signals: good to about 3 dB SNR (500 Hz bandwidth). At 0 dB the
-  decoder can copy fragments; at -3 dB the signal is usually not copied.
+  decoder can now copy most of a 20 WPM message after a narrower, smoothed
+  retry. At -3 dB the signal is usually still not copied.
 - Simultaneous signals are separated when clean, and often when the stations
   are close, unequal, or one station sends only briefly.
 - Deep or slow fading combined with noise still loses the characters sent
   during the fades, but the louder parts can be copied.
 - Signals that come and go are copied in pieces; characters cut by a dropout
-  are often lost.
+  are often lost. A dropout piece whose first or last letter was cut in half
+  can be retried without that edge letter.
 - Very noisy audio can add a stray "E" from a noise burst at the start or end.
 - Nonstandard dah lengths, a beginner fist, and short word gaps are decoded.
   A very sloppy fist is still unreliable.

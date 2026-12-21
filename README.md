@@ -616,12 +616,14 @@ reported as "known weak" and do not fail the test.
 The decoder now copies dahs that are 2 or 4.5 times a dit, 5 WPM sending
 with noise, a carrier 100 Hz away, overlapping stations that are close
 together or unequal in level, a beginner fist, short word gaps, and a
-second station that sends only briefly. It also copies parts of a very weak
-signal at SNR 0 dB, deep or slow fading with noise, and signals that come
-and go. SNR -3 dB and a very sloppy fist are still reported as known weak.
-The strict timing-fit limit is unchanged, so clean signals and streaming
-decode stay reliable. Noise-only audio produced no decoded signal in 20
-test files.
+second station that sends only briefly. A very weak signal at SNR 0 dB is
+now copied in large part, by retrying with a narrower filter and a smoothed
+envelope only after the ordinary copy has already failed. Deep or slow
+fading with noise, and signals that come and go, are still only partly
+copied. SNR -3 dB usually still copies nothing, and a very sloppy fist is
+still rejected. The strict timing-fit limit is unchanged, so clean signals
+and streaming decode stay reliable. Noise-only audio produced no decoded
+signal in 20 test files.
 
 ### Sending later
 
