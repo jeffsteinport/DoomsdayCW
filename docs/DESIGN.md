@@ -44,9 +44,10 @@ Text is converted to a keying timeline using standard Morse spacing
 
 ## Known limitations
 
-- Weak signals: good to about 3 dB SNR (500 Hz bandwidth). At 0 dB the
-  decoder can now copy most of a 20 WPM message after a narrower, smoothed
-  retry. At -3 dB the signal is usually still not copied.
+- Weak signals: good to about 3 dB SNR (500 Hz bandwidth). At 0 dB and
+  -1 dB the decoder can now copy most of a 20 WPM message after a
+  narrower, smoothed retry. At -3 dB the signal is usually still not
+  copied.
 - Simultaneous signals are separated when clean, and often when the stations
   are close, unequal, or one station sends only briefly.
 - Deep or slow fading combined with noise still loses the characters sent

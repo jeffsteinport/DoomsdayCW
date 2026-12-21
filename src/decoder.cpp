@@ -468,7 +468,8 @@ double envelope_dit(const Envelope& e, double frame_s) {
 // Convert an envelope to key-down/key-up runs using locally adaptive
 // thresholds (so slow fading does not move the signal across a fixed level).
 std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, double& contrast_db,
-                                double contrast_gate_db = 2.6, double median_s = 0.0075) {
+                                double contrast_gate_db = 2.6, double median_s = 0.0075,
+                                double window_s = 1.5) {
     const size_t n = e.p.size();
     std::vector<Run> runs;
     if (n < 10) return runs;
@@ -476,7 +477,7 @@ std::vector<Run> envelope_to_runs(const Spectrogram& s, const Envelope& e, doubl
     // Local noise and signal levels from percentiles in a sliding window.
     // Window ~1.5 s: long enough to contain several elements, short enough to
     // follow fading.
-    const size_t W = std::max<size_t>(20, static_cast<size_t>(1.5 / s.frame_s));
+    const size_t W = std::max<size_t>(20, static_cast<size_t>(window_s / s.frame_s));
     const size_t step = std::max<size_t>(1, W / 8);
     std::vector<double> noise(n), sig(n);
     std::vector<size_t> anchors;
@@ -1171,6 +1172,40 @@ bool piece_ok(const TimingResult& t) {
     return t.elements >= 3 && t.fit_error <= 0.13 && t.unknown * 3 <= t.elements && !t.text.empty();
 }
 
+// Split marks that are much longer than a dah when the envelope dips in the
+// middle. Weak signals sometimes miss a short gap and glue two elements.
+void split_long_marks(std::vector<Run>& runs, const Envelope& e, double frame_s, double dit) {
+    if (dit <= 0 || frame_s <= 0 || e.p.size() < 8) return;
+    std::vector<Run> out;
+    out.reserve(runs.size() + 8);
+    for (auto& r : runs) {
+        if (!r.on || r.dur_s < 4.2 * dit) { out.push_back(r); continue; }
+        size_t f0 = std::min(e.p.size() - 1, size_t(std::lround(r.start_s / frame_s)));
+        size_t f1 = std::min(e.p.size(), size_t(std::lround((r.start_s + r.dur_s) / frame_s)));
+        if (f1 < f0 + 8) { out.push_back(r); continue; }
+        size_t margin = std::max<size_t>(2, size_t(std::lround(0.35 * dit / frame_s)));
+        if (f1 <= f0 + 2 * margin) { out.push_back(r); continue; }
+        size_t best = f0 + margin;
+        float bv = e.p[best];
+        float peak = 0;
+        for (size_t f = f0; f < f1; ++f) peak = std::max(peak, e.p[f]);
+        for (size_t f = f0 + margin; f + margin < f1; ++f) {
+            if (e.p[f] < bv) { bv = e.p[f]; best = f; }
+        }
+        if (peak <= 0 || bv > 0.55f * peak) { out.push_back(r); continue; }
+        double split_t = best * frame_s;
+        double left = split_t - r.start_s;
+        double right = r.start_s + r.dur_s - split_t;
+        if (left < 0.55 * dit || right < 0.55 * dit) { out.push_back(r); continue; }
+        double gap = std::min(0.9 * dit, std::max(0.45 * dit, 2.0 * frame_s));
+        if (left + right <= gap + 0.8 * dit) { out.push_back(r); continue; }
+        out.push_back({true, r.start_s, left - 0.5 * gap});
+        out.push_back({false, r.start_s + left - 0.5 * gap, gap});
+        out.push_back({true, r.start_s + left + 0.5 * gap, right - 0.5 * gap});
+    }
+    runs.swap(out);
+}
+
 // Decode pieces separated by long silences. Dropouts leave ~1 s gaps that
 // chop characters; each remaining piece can still fit Morse on its own.
 TimingResult decode_gap_pieces(const std::vector<Run>& runs, double frame_s, double gap_s) {
@@ -1284,7 +1319,8 @@ TimingResult decode_level_segments(const Spectrogram& s, const Envelope& e) {
 
 // Decode only the stretches where the tone is actually present. Fades and
 // dropouts otherwise fill the gaps with noise keying and spoil the whole copy.
-TimingResult decode_present_segments(const Spectrogram& s, const Envelope& e, double gate_db) {
+TimingResult decode_present_segments(const Spectrogram& s, const Envelope& e, double gate_db,
+                                    double window_s = 1.5) {
     TimingResult joined;
     auto con = envelope_contrast(s, e);
     const size_t n = e.p.size();
@@ -1311,7 +1347,7 @@ TimingResult decode_present_segments(const Spectrogram& s, const Envelope& e, do
             sub.p.assign(e.p.begin() + long(i), e.p.begin() + long(j));
             sub.track.assign(e.track.begin() + long(i), e.track.begin() + long(j));
             double contrast = 0;
-            auto runs = envelope_to_runs(s, sub, contrast);
+            auto runs = envelope_to_runs(s, sub, contrast, 2.6, 0.0075, window_s);
             std::vector<Run> kept;
             TimingResult t = decode_runs(runs, s.frame_s, &kept);
             if (t.elements >= 3 && t.fit_error <= 0.13 && t.unknown * 3 <= t.elements && !t.text.empty()) {
@@ -1572,7 +1608,7 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
             bool have_weak_env = false;
             if (wpm_guess <= 0 || wpm_guess < 28.0 || weakish) {
                 for (double fc : {32.0, 28.0}) {
-                    for (int smooth : {0, 4, 6, 8}) {
+                    for (int smooth : {0, 3, 4, 5, 6, 8}) {
                     if (smooth && contrast >= 15.0) continue;
                     Envelope env2 = channel_envelope(audio, s, c.freq, fc);
                     if (smooth) smooth_envelope(env2, smooth);
@@ -1646,6 +1682,61 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
                     if (t.fit_error <= 0.13) break;
                 }
             }
+            // A weak copy can sit just above the ordinary fit limit while
+            // still being a readable Morse message. Try a little more
+            // clean-up, but keep the same 0.13 acceptance limit.
+            if (t.fit_error > 0.13 && t.fit_error <= 0.18 && contrast < 15.0 &&
+                t.wpm >= 8.0 && t.wpm <= 32.0 && t.elements >= 16 &&
+                t.unknown * 6 <= t.elements) {
+                double dit = 1.2 / t.wpm;
+                std::vector<double> thrs = {0.30 * dit, 0.40 * dit, 0.50 * dit, 0.022, 0.028, 0.035};
+                for (double thr : thrs) {
+                    if (thr > 0.65 * dit) continue;
+                    auto cleaned = runs;
+                    deglitch(cleaned, thr);
+                    TimingResult t2 = runs_to_text(cleaned, s.frame_s);
+                    if (debug_on())
+                        std::fprintf(stderr, "near-miss cleanup %.1f Hz thr %.1f ms fit %.3f -> %.3f text '%s'\n",
+                                     c.freq, thr * 1000, t.fit_error, t2.fit_error, t2.text.c_str());
+                    if (t2.elements >= 12 && t2.fit_error + 0.002 < t.fit_error &&
+                        t2.unknown * 6 <= t2.elements) {
+                        t = t2;
+                        runs = cleaned;
+                    }
+                    if (t.fit_error <= 0.13) break;
+                }
+                if (t.fit_error > 0.13 && have_weak_env) {
+                    auto split = runs;
+                    split_long_marks(split, env_weak, s.frame_s, 1.2 / std::max(t.wpm, 8.0));
+                    TimingResult ts = runs_to_text(split, s.frame_s);
+                    if (debug_on())
+                        std::fprintf(stderr, "near-miss split %.1f Hz fit %.3f -> %.3f text '%s'\n",
+                                     c.freq, t.fit_error, ts.fit_error, ts.text.c_str());
+                    if (ts.elements >= 12 && ts.fit_error + 0.0005 < t.fit_error &&
+                        ts.unknown * 6 <= ts.elements) {
+                        t = ts;
+                        runs = split;
+                    }
+                }
+                if (t.fit_error > 0.13 && have_weak_env) {
+                    for (double gate : {2.2, 3.0, 3.6}) {
+                        double contrast2 = 0;
+                        auto runs2 = envelope_to_runs(s, env_weak, contrast2, gate, 0.0125);
+                        std::vector<Run> kept;
+                        TimingResult t2 = decode_runs(runs2, s.frame_s, &kept);
+                        if (debug_on())
+                            std::fprintf(stderr, "near-miss gate %.1f Hz gate %.1f fit %.3f -> %.3f text '%s'\n",
+                                         c.freq, gate, t.fit_error, t2.fit_error, t2.text.c_str());
+                        if (t2.elements >= 12 && t2.fit_error + 0.002 < t.fit_error &&
+                            t2.unknown * 6 <= t2.elements) {
+                            t = t2;
+                            runs = kept;
+                            contrast = contrast2;
+                        }
+                        if (t.fit_error <= 0.13) break;
+                    }
+                }
+            }
             if (t.fit_error > 0.13) {
                 for (double gate : {4.2, 5.5, 7.0}) {
                     double contrast2 = 0;
@@ -1683,7 +1774,16 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
             bool keep_hand = t.fit_error <= 0.175 && contrast >= 16.0 &&
                              t.unknown * 8 <= t.elements && t.elements >= 16 &&
                              !has_long_gap(runs, 0.85) && marks_look_like_morse(runs);
-            if (t.fit_error > 0.13 && !keep_hand) {
+            // A long weak copy that is only a little above the fit limit is
+            // more useful than a short fragment. Keep it for the later
+            // guarded acceptance check.
+            bool keep_weak = t.fit_error <= 0.155 && contrast < 15.0 &&
+                             t.unknown * 8 <= t.elements && t.elements >= 28 &&
+                             t.wpm >= 8.0 && t.wpm <= 32.0 &&
+                             !has_long_gap(runs, 0.85) && marks_look_like_morse(runs);
+            TimingResult kept_weak = t;
+            auto kept_weak_runs = runs;
+            if (t.fit_error > 0.13 && !keep_hand && !keep_weak) {
                 cd.env = env_orig;
                 TimingResult best;
                 best.fit_error = 1e9;
@@ -1716,6 +1816,10 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
                 }
                 if (best.elements >= 6) t = best;
             }
+            if (keep_weak && (t.fit_error > 0.13 || t.elements < kept_weak.elements)) {
+                t = kept_weak;
+                runs = kept_weak_runs;
+            }
         }
         if (t.elements < 3) continue;
         // Reject junk: mostly undecodable patterns.
@@ -1734,10 +1838,31 @@ DecodeResult decode_cw(const std::vector<float>& samples, int sample_rate, const
             }
             uneven_hand = !stronger_nearby;
         }
-        if (t.fit_error > 0.13 && !uneven_hand) {
+        // A weak but readable copy can sit just above 0.13 because noise
+        // stretches a few elements. Accept it only when the marks still look
+        // like Morse, the copy is long, and this is not a weaker image of
+        // another station. The ordinary 0.13 limit is unchanged for every
+        // other copy.
+        bool weak_readable = false;
+        if (t.fit_error > 0.13 && t.fit_error <= 0.155 && contrast < 15.0 &&
+            t.unknown * 8 <= t.elements && t.wpm >= 8.0 && t.wpm <= 32.0 &&
+            t.elements >= 28 && !has_long_gap(runs, 0.85) && marks_look_like_morse(runs)) {
+            bool stronger_nearby = false;
+            bool strongest = true;
+            for (size_t j = 0; j < cands.size(); ++j) {
+                if (j == ci || dup[j]) continue;
+                if (cands[j].guess.activity_db > c.activity_db + 6.0) stronger_nearby = true;
+                if (cands[j].guess.activity_db > c.activity_db) strongest = false;
+            }
+            weak_readable = strongest && !stronger_nearby;
+        }
+        if (t.fit_error > 0.13 && !uneven_hand && !weak_readable) {
             if (debug_on()) std::fprintf(stderr, "reject %.1f Hz: fit %.3f text '%s'\n", c.freq, t.fit_error, t.text.c_str());
             continue;
         }
+        if (weak_readable && debug_on())
+            std::fprintf(stderr, "accept weak readable %.1f Hz: fit %.3f text '%s'\n",
+                         c.freq, t.fit_error, t.text.c_str());
         if (uneven_hand && debug_on())
             std::fprintf(stderr, "accept uneven hand %.1f Hz: fit %.3f text '%s'\n",
                          c.freq, t.fit_error, t.text.c_str());
