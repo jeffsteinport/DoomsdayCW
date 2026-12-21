@@ -33,9 +33,9 @@ decoded CW comes from the fixed abbreviation table.
 
 Outputs go to `dist/`:
 
-- `doomsdaycw_0.5.0_amd64.deb` or `doomsdaycw_0.5.0_arm64.deb`
-- `doomsdaycw-0.5.0-x86_64.AppImage` or `doomsdaycw-0.5.0-aarch64.AppImage`
-- `doomsdaycw-0.5.0-offline-amd64.tar.gz` or `doomsdaycw-0.5.0-offline-arm64.tar.gz`
+- `doomsdaycw_0.5.1_amd64.deb` or `doomsdaycw_0.5.1_arm64.deb`
+- `doomsdaycw-0.5.1-x86_64.AppImage` or `doomsdaycw-0.5.1-aarch64.AppImage`
+- `doomsdaycw-0.5.1-offline-amd64.tar.gz` or `doomsdaycw-0.5.1-offline-arm64.tar.gz`
 
 ## Build from another Linux host
 
@@ -65,7 +65,7 @@ needs, an install script, and the AppImage when it was built. On a
 machine with no internet:
 
 ```sh
-tar -xzf doomsdaycw-0.5.0-offline-amd64.tar.gz
-cd doomsdaycw-0.5.0-offline-amd64
+tar -xzf doomsdaycw-0.5.1-offline-amd64.tar.gz
+cd doomsdaycw-0.5.1-offline-amd64
 sudo ./install.sh
 ```

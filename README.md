@@ -32,11 +32,11 @@ Copy the `.deb` onto the computer. Then, in a terminal, go to the folder
 that contains it and run one of these:
 
 ```sh
-sudo apt install ./doomsdaycw_0.5.0_amd64.deb
+sudo apt install ./doomsdaycw_0.5.1_amd64.deb
 ```
 
 ```sh
-sudo apt install ./doomsdaycw_0.5.0_arm64.deb
+sudo apt install ./doomsdaycw_0.5.1_arm64.deb
 ```
 
 `apt` will also fetch the runtime libraries the program needs, if they
@@ -50,16 +50,16 @@ tarball onto that computer, for example with a USB stick.
 On a PC:
 
 ```sh
-tar -xzf doomsdaycw-0.5.0-offline-amd64.tar.gz
-cd doomsdaycw-0.5.0-offline-amd64
+tar -xzf doomsdaycw-0.5.1-offline-amd64.tar.gz
+cd doomsdaycw-0.5.1-offline-amd64
 sudo ./install.sh
 ```
 
 On a Raspberry Pi or other ARM64 computer:
 
 ```sh
-tar -xzf doomsdaycw-0.5.0-offline-arm64.tar.gz
-cd doomsdaycw-0.5.0-offline-arm64
+tar -xzf doomsdaycw-0.5.1-offline-arm64.tar.gz
+cd doomsdaycw-0.5.1-offline-arm64
 sudo ./install.sh
 ```
 
@@ -74,17 +74,17 @@ An AppImage is a single file. It does not need `apt`. Copy it onto the
 computer, then:
 
 ```sh
-chmod +x doomsdaycw-0.5.0-x86_64.AppImage
-./doomsdaycw-0.5.0-x86_64.AppImage --appimage-help
+chmod +x doomsdaycw-0.5.1-x86_64.AppImage
+./doomsdaycw-0.5.1-x86_64.AppImage --appimage-help
 ```
 
-On ARM64 use `doomsdaycw-0.5.0-aarch64.AppImage` instead.
+On ARM64 use `doomsdaycw-0.5.1-aarch64.AppImage` instead.
 
 If the AppImage will not start, the computer may be missing FUSE. Run it
 like this instead:
 
 ```sh
-./doomsdaycw-0.5.0-x86_64.AppImage --appimage-extract-and-run --appimage-help
+./doomsdaycw-0.5.1-x86_64.AppImage --appimage-extract-and-run --appimage-help
 ```
 
 ### Start dcw-station and open the web page
@@ -117,7 +117,7 @@ dcw-station --alsa default
 With an AppImage, start the same demo like this:
 
 ```sh
-./doomsdaycw-0.5.0-x86_64.AppImage station --demo
+./doomsdaycw-0.5.1-x86_64.AppImage station --demo
 ```
 
 Then open `http://localhost:8073/` the same way.

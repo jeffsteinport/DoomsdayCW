@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(DoomsdayCW VERSION 0.5.0 DESCRIPTION "Offline CW appliance for ham radio" LANGUAGES CXX)
+project(DoomsdayCW VERSION 0.5.1 DESCRIPTION "Offline CW appliance for ham radio" LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
