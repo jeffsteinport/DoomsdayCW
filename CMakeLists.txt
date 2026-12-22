@@ -198,6 +198,16 @@ if(BUILD_TESTING)
   add_executable(dcw-tune-tests tests/test_tune.cpp)
   target_link_libraries(dcw-tune-tests PRIVATE dcw_core)
   add_test(NAME tune_mapping COMMAND dcw-tune-tests)
+
+  if(TARGET dcw-station)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME station_web_tx_lockout COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_station_web.py)
+      set_tests_properties(station_web_tx_lockout PROPERTIES
+        ENVIRONMENT "DCW_STATION=$<TARGET_FILE:dcw-station>"
+        TIMEOUT 60)
+    endif()
+  endif()
 endif()
 
 if(DCW_FULL_BUILD)

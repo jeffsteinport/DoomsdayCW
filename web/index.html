@@ -5,254 +5,334 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DoomsdayCW</title>
 <style>
-  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --muted:#8b949e; --acc:#58a6ff; --raw:#7ee787; --llm:#ffa657; }
+  :root {
+    --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --muted:#8b949e;
+    --acc:#58a6ff; --raw:#7ee787; --llm:#ffa657; --ok:#238636; --bad:#da3633; --warn:#9e6a03;
+  }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); }
-  header h1 { font-size:18px; margin:0 8px 0 0; }
-  .pill { font-size:13px; color:var(--muted); border:1px solid var(--line); border-radius:12px; padding:2px 10px; }
-  .pill b { color:var(--fg); font-weight:600; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding-bottom:88px; }
+  header { position:sticky; top:0; z-index:20; background:#0d1117ee; backdrop-filter:blur(8px); border-bottom:1px solid var(--line); padding:10px 14px 8px; }
+  .brand { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; }
+  header h1 { font-size:20px; margin:0 8px 0 0; }
+  .pill { font-size:13px; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:4px 10px; }
+  .pill b { color:var(--fg); font-weight:600; margin-left:0.25em; }
   .warn { color:#f2cc60; }
-  main { padding:10px 14px; display:grid; gap:12px; }
-  canvas { width:100%; height:220px; background:#000; border:1px solid var(--line); border-radius:6px; display:block; cursor:crosshair; touch-action:manipulation; }
-  canvas.survey { height:120px; }
+  .nav { display:none; }
+  .nav button { flex:1; min-height:42px; text-align:center; font-weight:600; }
+  .nav button.active { border-color:var(--acc); background:#1f2a3a; }
+  .pill.less { display:inline-flex; }
+  main { padding:12px 14px; display:grid; gap:12px; }
+  .layout { display:grid; gap:12px; }
+  canvas { width:100%; height:200px; background:#000; border:1px solid var(--line); border-radius:8px; display:block; cursor:crosshair; touch-action:manipulation; }
+  canvas.survey { height:110px; background:#000; }
   .scale { display:flex; justify-content:space-between; color:var(--muted); font-size:12px; padding:2px 2px 0; }
-  .tune { display:grid; gap:8px; }
-  .tune .freqnow { font-size:22px; font-weight:650; }
-  .tune .hint { color:var(--muted); font-size:13px; }
+  .tune { display:grid; gap:10px; }
+  .freqnow { font-size:26px; font-weight:700; letter-spacing:-0.02em; }
+  .hint, .muted { color:var(--muted); }
+  .hint { font-size:14px; }
   .bands { display:flex; flex-wrap:wrap; gap:6px; }
-  .bands button, .tune button { min-height:40px; }
-  .wfcap { color:var(--muted); font-size:13px; margin:0 0 4px; }
-  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; }
-  section h2 { font-size:14px; margin:0; padding:8px 12px; border-bottom:1px solid var(--line); color:var(--muted); font-weight:600; }
-  .live { padding:8px 12px; font-family: ui-monospace, Menlo, Consolas, monospace; min-height:2.2em; }
+  .bands button, .tune button, .stepper button { min-height:44px; }
+  .bands button.here { border-color:var(--acc); background:#1f2a3a; }
+  .wfcap { color:var(--muted); font-size:14px; margin:0 0 6px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow-x:auto; }
+  section h2 { font-size:16px; margin:0; padding:12px 14px; border-bottom:1px solid var(--line); color:var(--fg); font-weight:700; }
+  .pad { padding:12px 14px; display:grid; gap:10px; }
+  .live { padding:12px 14px; font-family: ui-monospace, Menlo, Consolas, monospace; min-height:3.2em; font-size:18px; }
   .live .row { display:flex; gap:10px; flex-wrap:wrap; }
   .tag { color:var(--muted); font-size:13px; white-space:nowrap; }
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#444; margin-right:4px; }
   .dot.on { background:var(--raw); }
   table { width:100%; border-collapse:collapse; }
-  th, td { text-align:left; vertical-align:top; padding:6px 10px; border-bottom:1px solid var(--line); }
+  th, td { text-align:left; vertical-align:top; padding:8px 10px; border-bottom:1px solid var(--line); }
   th { color:var(--muted); font-size:13px; font-weight:600; }
   td.sugg button { width:100%; }
-  select { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:4px 6px; font:inherit; }
+  select { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
   td.mono, .live { font-family: ui-monospace, Menlo, Consolas, monospace; }
   td.raw { color:var(--raw); white-space:pre-wrap; word-break:break-word; width:32%; }
   td.llm { color:var(--llm); white-space:pre-wrap; word-break:break-word; width:32%; }
   td.meta { color:var(--muted); font-size:13px; white-space:nowrap; }
-  .muted { color:var(--muted); font-style:italic; }
-  @media (max-width: 700px) {
-    canvas { height:170px; }
-    canvas.survey { height:110px; }
-    .tune .freqnow { font-size:20px; }
-    table, thead, tbody, tr, td, th { display:block; }
-    thead { display:none; }
-    tr { border-bottom:2px solid var(--line); padding:4px 0; }
-    td { border:none; padding:2px 10px; width:auto !important; }
-    td.raw::before { content:"Raw: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
-    td.llm::before { content:"Plain English: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
-  }
-  .sendbox textarea { width:100%; min-height:60px; background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; }
-  .sendbox { padding:10px 12px; display:grid; gap:8px; }
-  .kv { display:grid; grid-template-columns: 9.5em 1fr; gap:2px 8px; font-family: ui-monospace, Menlo, Consolas, monospace; }
-  .kv .k { color:var(--muted); font-family:system-ui, sans-serif; font-size:13px; }
-  .kv .cw { color:var(--acc); }
-  button { background:#21262d; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; cursor:pointer; text-align:left; }
+  .sendbox textarea { width:100%; min-height:88px; background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:10px; font:inherit; }
+  .kv { display:grid; grid-template-columns: 9.5em 1fr; gap:4px 8px; }
+  .kv .k { color:var(--muted); font-size:13px; }
+  .kv .cw { color:var(--acc); font-family: ui-monospace, Menlo, Consolas, monospace; }
+  button { background:#21262d; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font:inherit; cursor:pointer; text-align:left; }
   button:hover { border-color:var(--acc); }
+  button:disabled { opacity:0.55; cursor:not-allowed; }
   button .cw { display:block; color:var(--acc); font-family: ui-monospace, Menlo, Consolas, monospace; }
   button .en { color:var(--muted); font-size:12px; display:block; }
   .replies { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
   td.sugg { width:36%; }
-  .row2 { display:flex; gap:12px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:13px; }
+  .row2 { display:flex; gap:10px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:14px; }
   .pill.ok { color:#7ee787; border-color:#238636; }
   .pill.bad { color:#ff7b72; border-color:#da3633; font-weight:bold; }
   .pill.warnp { color:#f2cc60; border-color:#9e6a03; }
-  .setup { margin:10px 14px 0; padding:8px 12px; border:1px solid #9e6a03; background:#2b2200; color:#f2cc60; border-radius:6px; }
+  .setup { margin:10px 14px 0; padding:10px 12px; border:1px solid #9e6a03; background:#2b2200; color:#f2cc60; border-radius:8px; }
   .setup ul { margin:4px 0 0 18px; padding:0; }
-  details.fold > summary { cursor:pointer; padding:8px 12px; color:var(--muted); font-weight:600; font-size:14px; }
+  details.fold > summary { cursor:pointer; padding:10px 14px; color:var(--muted); font-weight:600; }
   details.fold[open] > summary { border-bottom:1px solid var(--line); }
-  input[type=text], input:not([type]), input[type=number] { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:4px 6px; font:inherit; }
-  .station-form label { display:inline-flex; gap:4px; align-items:center; }
-  @media (max-width: 700px) {
-    .sendbox textarea { min-height:84px; }
+  input[type=text], input:not([type]), input[type=number] { background:#0d1117; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:8px; font:inherit; min-height:42px; }
+  .station-form label { display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .txcard { border:1px solid var(--line); border-radius:10px; padding:12px; display:grid; gap:8px; background:#0d1117; }
+  .txcard.off { border-color:#238636; }
+  .txcard.on { border-color:#da3633; }
+  .txcard.lock { border-color:#9e6a03; }
+  .txcard h3 { margin:0; font-size:18px; }
+  .btn-danger { background:#3d1214; border-color:#da3633; }
+  .btn-ok { background:#12261a; border-color:#238636; }
+  .confirm { display:none; border:1px solid #da3633; background:#2a1214; border-radius:8px; padding:12px; }
+  .confirm.show { display:grid; gap:8px; }
+  .msg { min-height:1.2em; }
+  .bottomnav { display:none; }
+  @media (min-width: 980px) {
+    body { padding-bottom:16px; }
+    .layout { grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.9fr); align-items:start; }
+    .nav { display:none; }
+    .panel { display:block !important; }
+  }
+  @media (max-width: 979px) {
+    .panel { display:none; }
+    .panel.active { display:grid; gap:12px; }
+    .bottomnav { display:flex; position:fixed; left:0; right:0; bottom:0; z-index:30; background:#0d1117f2; border-top:1px solid var(--line); padding:6px; gap:6px; }
+    .bottomnav button { flex:1; min-height:48px; text-align:center; font-weight:700; }
+    .bottomnav button.active { border-color:var(--acc); background:#1f2a3a; }
+    .pill.less { display:none; }
+    header { padding:8px 10px 6px; }
+    canvas { height:160px; }
+    .freqnow { font-size:22px; }
+    table, thead, tbody, tr, td, th { display:block; }
+    thead { display:none; }
+    tr { border-bottom:2px solid var(--line); padding:6px 0; }
+    td { border:none; padding:3px 10px; width:auto !important; }
+    td.raw::before { content:"Raw decoded CW: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
+    td.llm::before { content:"Plain English: "; color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
+    td.sugg::before { content:"Suggested replies: "; color:var(--muted); font-size:12px; }
     #logrows td[data-l]::before { content:attr(data-l); color:var(--muted); font-family:system-ui, sans-serif; font-size:12px; }
     td.meta { white-space:normal; }
+    .kv { grid-template-columns: 1fr; }
   }
-  @media (max-width: 700px) { td.sugg::before { content:"Suggested replies: "; color:var(--muted); font-size:12px; } .kv { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>DoomsdayCW</h1>
-  <span class="pill">listening to <b id="src">…</b></span>
-  <span class="pill" title="Optional. The plain-English reading does not need this.">optional cleanup model <b id="llm">…</b></span>
-  <span class="pill">messages received <b id="count">0</b></span>
-  <span class="pill">your call sign: <b id="call">…</b></span>
-  <span class="pill" id="txpill">Sending: off</span>
-  <span class="pill" id="lockpill" style="display:none">Transmit lockout: ON</span>
-  <span class="pill" id="rigpill">Radio: not connected</span>
-  <span class="pill" id="conn">connecting…</span>
+  <div class="brand">
+    <h1>DoomsdayCW</h1>
+    <span class="pill">listening to <b id="src">…</b></span>
+    <span class="pill" id="txpill">Sending: OFF</span>
+    <span class="pill" id="lockpill" style="display:none">Transmit lockout: ON</span>
+    <span class="pill" id="rigpill">Radio: not connected</span>
+    <span class="pill">your call sign: <b id="call">…</b></span>
+    <span class="pill less" id="conn">connecting…</span>
+    <span class="pill less">messages received <b id="count">0</b></span>
+    <span class="pill less" title="Optional. The plain-English reading does not need this.">optional cleanup model <b id="llm">…</b></span>
+  </div>
+  <nav class="nav" id="topnav">
+    <button type="button" data-panel="listen" class="active">Listen</button>
+    <button type="button" data-panel="radio">Radio</button>
+    <button type="button" data-panel="send">Send</button>
+    <button type="button" data-panel="log">Log</button>
+  </nav>
 </header>
 <div class="setup" id="setup" style="display:none"><b>Before you start</b><ul id="setuplist"></ul></div>
 <main>
-  <section class="sendbox tune">
-    <h2 style="margin:-10px -12px 0">Listen and choose a frequency</h2>
-    <div class="freqnow" id="freqnow">Radio frequency: not connected</div>
-    <div class="hint" id="tunehint">Connect a radio to see its frequency. You can still watch the sound being received below.</div>
-    <div class="row2">
-      <button id="stepdnk" type="button">Down 1 kHz</button>
-      <button id="stepdn" type="button">Down 100 Hz</button>
-      <button id="stepup" type="button">Up 100 Hz</button>
-      <button id="stepupk" type="button">Up 1 kHz</button>
-      <label>Go to <input id="gotofreq" type="text" placeholder="e.g. 14.060" style="width:9em; max-width:100%"></label>
-      <button id="gotobtn" type="button">Tune radio</button>
+  <div class="layout">
+    <div class="panel listen-col active" id="panel-listen">
+      <section>
+        <h2>What the radio is hearing now</h2>
+        <div class="live" id="live"><span class="muted">nothing being copied</span></div>
+      </section>
+      <section class="pad">
+        <p class="wfcap" id="wfcap">Live listening picture: the sound being received now. Left is lower pitch, right is higher pitch.</p>
+        <canvas id="wf"></canvas>
+        <div class="scale" id="scale"></div>
+        <div class="hint" id="clickread">Click or tap a signal to listen to it.</div>
+      </section>
+      <div id="alertbar" style="display:none; background:#3d2e00; border:1px solid #f2cc60; color:#f2cc60; padding:8px 12px; border-radius:8px"></div>
+      <section>
+        <h2>Received messages</h2>
+        <p class="hint" style="padding:8px 14px 0; margin:0">The raw decoded CW is always shown beside a plain-English reading of common abbreviations.</p>
+        <table>
+          <thead><tr><th>Time (local and UTC)</th><th>Signal</th><th>Raw decoded CW (as received)</th><th>Plain English</th><th>Suggested replies</th></tr></thead>
+          <tbody id="bursts"></tbody>
+        </table>
+      </section>
     </div>
-    <div class="bands" id="bands"></div>
-    <div class="row2">
-      <button id="looknear" type="button">Look around nearby</button>
-      <button id="lookband" type="button">Look around this band's CW part</button>
-      <button id="lookstop" type="button" style="display:none">Stop looking around</button>
-    </div>
-    <div class="hint" id="surveystatus">The live picture below only shows the small slice the radio is listening to now, about 3 kHz wide. Looking around briefly moves the radio across a wider range and draws where signals were heard. It does not transmit.</div>
-    <canvas id="survey" class="survey"></canvas>
-    <div class="scale" id="surveyscale"></div>
-    <div class="hint" id="clickread">Click or tap a signal to listen to it.</div>
-  </section>
-  <div>
-    <p class="wfcap" id="wfcap">Live listening picture: the sound the radio is receiving now. Left is lower pitch, right is higher pitch.</p>
-    <canvas id="wf"></canvas>
-    <div class="scale" id="scale"></div>
-  </div>
 
-  <div id="alertbar" style="display:none; background:#3d2e00; border:1px solid #f2cc60; color:#f2cc60; padding:8px 12px; border-radius:6px"></div>
-  <section>
-    <h2>Live decode (raw, in progress)</h2>
-    <div class="live" id="live"><span class="muted">nothing being copied</span></div>
-  </section>
-  <section>
-   <details class="fold" id="radiobox">
-    <summary>Radio: frequency, mode and connection <span id="rigsummary" class="muted"></span></summary>
-    <div class="sendbox">
-    <div class="row2"><span id="rigstatus">Radio not connected</span></div>
-    <div class="kv">
-      <span class="k">Frequency</span><span id="rigfreq" class="cw">—</span>
-      <span class="k">Mode</span><span id="rigmode" class="cw">—</span>
-    </div>
-    <div class="row2">
-      <label>New frequency <input id="setfreq" type="text" placeholder="e.g. 14.060 or 14060000" style="width:15em; max-width:100%"></label>
-      <span class="muted">in MHz (14.060) or Hz (14060000)</span>
-      <label>Mode <select id="setmode"><option>CW</option><option>CWR</option><option>USB</option><option>LSB</option><option>AM</option><option>FM</option></select></label>
-      <button id="rigset" type="button">Set frequency and mode</button>
-    </div>
-    <div class="row2" id="rigcontrols"></div>
-    <div class="row2">
-      <label>Find a radio <input id="modelsearch" placeholder="search, e.g. ftdx" style="width:10em"></label>
-      <select id="modellist" size="1" style="max-width:22em"></select>
-      <label>Port <input id="rigport" placeholder="/dev/ttyUSB0" style="width:10em"></label>
-      <label title="Serial port speed. Leave blank to use the radio default.">Serial speed (baud) <input id="rigbaud" type="number" placeholder="default" style="width:6em"></label>
-      <button id="rigconnect" type="button">Connect</button>
-      <button id="rigdetect" type="button">Auto-detect radio</button>
-    </div>
-    <div id="detectout" class="muted"></div>
-    <div class="muted" id="rigmsg"></div>
-    </div>
-   </details>
-  </section>
-  <section class="sendbox">
-    <h2 style="margin:-10px -12px 0">Send a message: type ordinary English, or pick a suggested reply from a received message below</h2>
-    <div class="row2" id="stationinfo"></div>
-    <details class="fold" id="stationedit" style="border:1px solid var(--line); border-radius:6px">
-      <summary>Your station details (call sign, name, location, speed)</summary>
-      <div class="row2 station-form" style="padding:8px 12px">
-        <label>Call sign <input id="in_call" type="text" placeholder="e.g. K2ABC" style="width:8em"></label>
-        <label>Name <input id="in_name" type="text" style="width:9em"></label>
-        <label>Location <input id="in_qth" type="text" style="width:11em"></label>
-        <label>Sending speed (words per minute) <input id="in_wpm" type="number" min="3" max="60" style="width:5em"></label>
-        <button id="stationsave" type="button">Save station details</button>
-        <span id="stationsaveresult"></span>
+    <div class="side-col">
+      <div class="panel" id="panel-radio">
+        <section class="tune pad">
+          <h2 style="margin:-12px -14px 0; padding:12px 14px">Radio and frequency</h2>
+          <div class="freqnow" id="freqnow">Radio frequency: not connected</div>
+          <div class="hint" id="tunehint">Connect a radio to see its frequency. You can still watch the sound being received on the Listen page.</div>
+          <div class="row2 stepper">
+            <button id="stepdnk" type="button">Down 1 kHz</button>
+            <button id="stepdn" type="button">Down 100 Hz</button>
+            <button id="stepup" type="button">Up 100 Hz</button>
+            <button id="stepupk" type="button">Up 1 kHz</button>
+          </div>
+          <div class="row2">
+            <label>Go to <input id="gotofreq" type="text" placeholder="e.g. 7.030" style="width:9em; max-width:100%"></label>
+            <button id="gotobtn" type="button">Tune radio</button>
+          </div>
+          <div class="hint">Band buttons tune to a usual Morse frequency. Changing frequency only listens; it does not transmit.</div>
+          <div class="bands" id="bands"></div>
+          <details class="fold" id="lookbox">
+            <summary>Look around for signals on nearby frequencies</summary>
+            <div class="pad" style="padding-left:0; padding-right:0">
+          <div class="row2">
+            <button id="looknear" type="button">Look around nearby</button>
+            <button id="lookband" type="button">Look around this band's CW part</button>
+            <button id="lookstop" type="button" style="display:none">Stop looking around</button>
+          </div>
+          <div class="hint" id="surveystatus">The live picture only shows the small slice the radio is listening to now, about 3 kHz wide. Looking around briefly moves the radio across a wider range and draws where signals were heard. It does not transmit. Choosing a band or frequency stops looking around and stays on the frequency you chose.</div>
+          <canvas id="survey" class="survey"></canvas>
+          <div class="scale" id="surveyscale"></div>
+            </div>
+          </details>
+        </section>
+        <section>
+          <details class="fold" id="radiobox">
+            <summary>Connect or adjust the radio <span id="rigsummary" class="muted"></span></summary>
+            <div class="pad">
+              <div class="row2"><span id="rigstatus">Radio not connected</span></div>
+              <div class="kv">
+                <span class="k">Frequency</span><span id="rigfreq" class="cw">—</span>
+                <span class="k">Mode</span><span id="rigmode" class="cw">—</span>
+              </div>
+              <div class="row2">
+                <label>New frequency <input id="setfreq" type="text" placeholder="e.g. 7.030 or 7030000" style="width:15em; max-width:100%"></label>
+                <span class="muted">in MHz (7.030) or Hz (7030000)</span>
+                <label>Mode <select id="setmode"><option>CW</option><option>CWR</option><option>USB</option><option>LSB</option><option>AM</option><option>FM</option></select></label>
+                <button id="rigset" type="button">Set frequency and mode</button>
+              </div>
+              <div class="row2" id="rigcontrols"></div>
+              <div class="row2">
+                <label>Find a radio <input id="modelsearch" placeholder="search, e.g. ftdx" style="width:10em"></label>
+                <select id="modellist" size="1" style="max-width:22em"></select>
+                <label>Port <input id="rigport" placeholder="/dev/ttyUSB0" style="width:10em"></label>
+                <label title="Serial port speed. Leave blank to use the radio default.">Serial speed (baud) <input id="rigbaud" type="number" placeholder="default" style="width:6em"></label>
+                <button id="rigconnect" type="button">Connect</button>
+                <button id="rigdetect" type="button">Auto-detect radio</button>
+              </div>
+              <div id="detectout" class="muted"></div>
+              <div class="muted" id="rigmsg"></div>
+            </div>
+          </details>
+        </section>
       </div>
-      <div class="muted" style="padding:0 12px 8px">Saved in <span id="cfgpath">the station config file</span>. Your call sign is only sent to identify your station: at the end of a contact and at least every 10 minutes, not on every message.</div>
-    </details>
-    <textarea id="typed" placeholder="Type what you want to say in ordinary English, for example: thanks for the call, my name is Jeff"></textarea>
-    <div class="row2">
-      <label title="Tick this if you typed CW abbreviations yourself, such as TNX FER CALL"><input type="checkbox" id="literal"> my text is already in CW abbreviations</label>
-      <label title="Your call sign is added automatically at the end of a contact and every 10 minutes"><input type="checkbox" id="addid"> add my call sign now</label>
-      <button id="previewbtn" type="button">Preview</button>
-      <button id="sendbtn" type="button" disabled title="Sending is off">Send</button>
-      <button id="abortbtn" type="button" style="display:none">Stop sending</button>
-      <button id="cancelbtn" type="button" style="display:none">Cancel held message</button>
-    </div>
-    <div class="kv" id="preview">
-      <span class="k">You typed</span><span id="p_typed" class="muted">nothing yet</span>
-      <span class="k">Will be sent as</span><span id="p_cw" class="cw muted">nothing yet</span>
-      <span class="k">In plain English</span><span id="p_en" class="muted">nothing yet</span>
-    </div>
-    <div id="txstate" style="font-weight:bold">Sending: checking…</div>
-    <div class="row2">
-      <span id="lockstate">Transmit lockout: checking…</span>
-      <button id="lockon" type="button">Turn transmit lockout ON (stop all sending)</button>
-      <button id="lockoff" type="button">Turn transmit lockout off</button>
-    </div>
-    <div class="muted" id="sendnote">Choosing a reply or pressing Preview never transmits. Send transmits only when sending is enabled.</div>
-    <div id="sendresult"></div>
-  </section>
-  <section>
-    <h2>Received messages: raw decoded CW beside the plain-English reading, with suggested replies</h2>
-    <table>
-      <thead><tr><th>Time (local and UTC)</th><th>Signal</th><th>Raw decoded CW (as received)</th><th>Plain English</th><th>Suggested replies</th></tr></thead>
-      <tbody id="bursts"></tbody>
-    </table>
-  </section>
 
-  <section class="sendbox">
-    <h2 style="margin:-10px -12px 0">Start a contact (CQ) and your saved message buttons</h2>
-    <div class="row2">
-      <button id="cqbtn" type="button">Call anyone (CQ)<span class="cw" id="cqcw"></span></button>
+      <div class="panel sendbox" id="panel-send">
+        <section class="pad">
+          <h2 style="margin:-12px -14px 0">Send a message</h2>
+          <div class="txcard off" id="txcard">
+            <h3 id="txstate">Sending is OFF</h3>
+            <div class="hint" id="txhelp">The radio cannot send. You can still listen, preview a message, and turn sending on when you mean to transmit.</div>
+            <div class="row2">
+              <button id="txon" type="button" class="btn-danger">Allow the radio to send</button>
+              <button id="txoff" type="button" class="btn-ok" style="display:none">Turn sending off</button>
+            </div>
+            <div class="confirm" id="txconfirm">
+              <b>Allow the radio to send?</b>
+              <div>If you turn this on, this station can transmit Morse code on the air. Listen first. You can turn sending off again at any time. The hard transmit lockout still blocks sending while it is on.</div>
+              <div class="row2">
+                <button id="txconfirmbtn" type="button" class="btn-danger">Yes, allow the radio to send</button>
+                <button id="txcancelbtn" type="button">Keep sending off</button>
+              </div>
+            </div>
+          </div>
+          <div class="row2" id="stationinfo"></div>
+          <details class="fold" id="stationedit" style="border:1px solid var(--line); border-radius:8px">
+            <summary>Your station details (call sign, name, location, speed)</summary>
+            <div class="row2 station-form" style="padding:8px 12px">
+              <label>Call sign <input id="in_call" type="text" placeholder="e.g. K2ABC" style="width:8em"></label>
+              <label>Name <input id="in_name" type="text" style="width:9em"></label>
+              <label>Location <input id="in_qth" type="text" style="width:11em"></label>
+              <label>Sending speed (words per minute) <input id="in_wpm" type="number" min="3" max="60" style="width:5em"></label>
+              <button id="stationsave" type="button">Save station details</button>
+              <span id="stationsaveresult"></span>
+            </div>
+            <div class="muted" style="padding:0 12px 8px">Saved in <span id="cfgpath">the station config file</span>. Your call sign is only sent to identify your station: at the end of a contact and at least every 10 minutes, not on every message.</div>
+          </details>
+          <div class="row2">
+            <button id="cqbtn" type="button">Call anyone (CQ)<span class="cw" id="cqcw"></span></button>
+          </div>
+          <div class="replies" id="macros"></div>
+          <div class="row2">
+            <input id="macrolabel" placeholder="button name, e.g. Need help" style="width:12em">
+            <input id="macrotext" placeholder="message in ordinary English" style="width:20em; max-width:100%">
+            <button id="macroadd" type="button">Save message button</button>
+          </div>
+          <textarea id="typed" placeholder="Type what you want to say in ordinary English, for example: thanks for the call, my name is Jeff"></textarea>
+          <div class="row2">
+            <label title="Tick this if you typed CW abbreviations yourself, such as TNX FER CALL"><input type="checkbox" id="literal"> my text is already in CW abbreviations</label>
+            <label title="Your call sign is added automatically at the end of a contact and every 10 minutes"><input type="checkbox" id="addid"> add my call sign now</label>
+            <button id="previewbtn" type="button">Preview</button>
+            <button id="sendbtn" type="button" disabled title="Sending is off">Send</button>
+            <button id="abortbtn" type="button" style="display:none">Stop sending</button>
+            <button id="cancelbtn" type="button" style="display:none">Cancel held message</button>
+          </div>
+          <div class="kv" id="preview">
+            <span class="k">You typed</span><span id="p_typed" class="muted">nothing yet</span>
+            <span class="k">Will be sent as</span><span id="p_cw" class="cw muted">nothing yet</span>
+            <span class="k">In plain English</span><span id="p_en" class="muted">nothing yet</span>
+          </div>
+          <div class="row2">
+            <span id="lockstate">Transmit lockout: checking…</span>
+            <button id="lockon" type="button">Turn transmit lockout ON (stop all sending)</button>
+            <button id="lockoff" type="button">Turn transmit lockout off</button>
+          </div>
+          <div class="muted" id="sendnote">Choosing a reply or pressing Preview never transmits. Send transmits only when sending is on and the lockout is off. The station listens first: if another station is sending, your message waits until the channel is clear.</div>
+          <div class="msg" id="sendresult"></div>
+          <div class="row2">
+            <button id="preparebtn" type="button" title="Writes the message in the send box into the contact log without transmitting it">Log the message in the send box (without sending)</button>
+            <span id="prepareresult"></span>
+          </div>
+        </section>
+      </div>
+
+      <div class="panel" id="panel-log">
+        <section class="sendbox pad" id="relaysection" style="display:none">
+          <h2 style="margin:-12px -14px 0">Relay: store received messages and forward them later</h2>
+          <div class="row2"><span id="relaystate"></span>
+            <button id="relayon" type="button">Turn relay on</button>
+            <button id="relayoff" type="button">Turn relay off</button>
+          </div>
+          <div class="muted">The relay is off unless turned on. Stored messages are forwarded only when sending is on, the transmit lockout is off, and the channel is clear.</div>
+          <table>
+            <thead><tr><th>Local time</th><th>UTC</th><th>Stored message</th><th>Status</th><th></th></tr></thead>
+            <tbody id="relayrows"></tbody>
+          </table>
+        </section>
+        <section>
+          <h2>Contact log (local time and UTC) <button id="exportbtn" type="button" style="float:right">Export contact log</button></h2>
+          <div class="row2" style="padding:8px 12px">
+            <label>Time zone <input id="tzinput" placeholder="America/Detroit" style="width:12em"></label>
+            <button id="tzbtn" type="button">Set time zone</button>
+            <span id="tznow"></span>
+          </div>
+          <table>
+            <thead><tr><th>Local time</th><th>UTC</th><th>Direction</th><th>Status</th><th>Text</th></tr></thead>
+            <tbody id="logrows"></tbody>
+          </table>
+        </section>
+        <section>
+          <details class="fold" open>
+            <summary>Common CW abbreviations (beginner glossary)</summary>
+            <div class="pad">
+              <div id="glossary" style="columns:2 12em; column-gap:20px; font-size:14px"></div>
+              <div class="muted">In received text, "?" after a letter means the decoder was not sure of that letter. "*" means the pattern could not be decoded.</div>
+            </div>
+          </details>
+        </section>
+      </div>
     </div>
-    <div class="replies" id="macros"></div>
-    <div class="row2">
-      <input id="macrolabel" placeholder="button name, e.g. Need help" style="width:12em">
-      <input id="macrotext" placeholder="message in ordinary English" style="width:20em">
-      <button id="macroadd" type="button">Save message button</button>
-    </div>
-    <div class="row2">
-      <button id="preparebtn" type="button" title="Writes the message in the send box into the contact log without transmitting it">Log the message in the send box (without sending)</button>
-      <span id="prepareresult"></span>
-    </div>
-  </section>
-  <section class="sendbox" id="relaysection" style="display:none">
-    <h2 style="margin:-10px -12px 0">Relay: store received messages and forward them later</h2>
-    <div class="row2"><span id="relaystate"></span>
-      <button id="relayon" type="button">Turn relay on</button>
-      <button id="relayoff" type="button">Turn relay off</button>
-    </div>
-    <div class="muted">The relay is off unless turned on. Stored messages are forwarded only when sending is enabled, the transmit lockout is off, and the channel is clear.</div>
-    <table>
-      <thead><tr><th>Local time</th><th>UTC</th><th>Stored message</th><th>Status</th><th></th></tr></thead>
-      <tbody id="relayrows"></tbody>
-    </table>
-  </section>
-  <section>
-    <h2>Contact log (local time and UTC) <button id="exportbtn" type="button" style="float:right">Export contact log</button></h2>
-    <div class="row2" style="padding:6px 12px">
-      <label>Time zone <input id="tzinput" placeholder="America/Detroit" style="width:12em"></label>
-      <button id="tzbtn" type="button">Set time zone</button>
-      <span id="tznow"></span>
-    </div>
-    <table>
-      <thead><tr><th>Local time</th><th>UTC</th><th>Direction</th><th>Status</th><th>Text</th></tr></thead>
-      <tbody id="logrows"></tbody>
-    </table>
-  </section>
-  <section>
-   <details class="fold">
-    <summary>Common CW abbreviations (beginner glossary)</summary>
-    <div class="sendbox">
-    <div id="glossary" style="columns:3 12em; column-gap:20px; font-size:14px"></div>
-    <div class="muted">In received text, "?" after a letter means the decoder was not sure of that letter. "*" means the pattern could not be decoded.</div>
-    </div>
-   </details>
-  </section>
+  </div>
 </main>
+<nav class="bottomnav" id="bottomnav">
+  <button type="button" data-panel="listen" class="active">Listen</button>
+  <button type="button" data-panel="radio">Radio</button>
+  <button type="button" data-panel="send">Send</button>
+  <button type="button" data-panel="log">Log</button>
+</nav>
 <script>
 (function () {
   const canvas = document.getElementById('wf');
@@ -260,6 +340,22 @@
   let bins = 256, maxHz = 3000;
   let img = null;
   const bursts = new Map();
+
+  function showPanel(name) {
+    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + name));
+    document.querySelectorAll('[data-panel]').forEach(b => b.classList.toggle('active', b.dataset.panel === name));
+    if (name === 'listen') resize();
+    if (name === 'radio') { drawSurvey(); }
+    window.scrollTo(0, 0);
+  }
+  document.getElementById('topnav').addEventListener('click', e => {
+    const b = e.target.closest('button[data-panel]');
+    if (b) showPanel(b.dataset.panel);
+  });
+  document.getElementById('bottomnav').addEventListener('click', e => {
+    const b = e.target.closest('button[data-panel]');
+    if (b) showPanel(b.dataset.panel);
+  });
 
   function resize() {
     const w = canvas.clientWidth * (window.devicePixelRatio || 1);
@@ -269,7 +365,6 @@
     canvas.height = Math.max(1, Math.floor(h));
     img = ctx.createImageData(canvas.width, canvas.height);
     if (old) {
-      // keep the bottom part of the previous image
       const rows = Math.min(old.height, img.height);
       for (let y = 0; y < rows; y++) {
         const srcOff = ((old.height - rows + y) * old.width) * 4;
@@ -283,13 +378,10 @@
       for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
     }
     ctx.putImageData(img, 0, 0);
-    const sc = document.getElementById('scale');
-    // scale labels are drawn by updateScale()
     if (typeof updateScale === 'function') updateScale();
   }
 
   function colour(v) {
-    // 0..255 -> black, blue, cyan, yellow, white
     const t = v / 255;
     let r, g, b;
     if (t < 0.25) { r = 0; g = 0; b = t / 0.25 * 160; }
@@ -307,7 +399,6 @@
   function drawPending() {
     if (!pending.length || !img) return;
     const W = img.width, H = img.height, stride = W * 4;
-    // scroll up by pending.length pixels
     const n = Math.min(pending.length, H);
     img.data.copyWithin(0, n * stride);
     for (let k = 0; k < n; k++) {
@@ -328,8 +419,6 @@
   function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
   function llmCell(b) {
-    // The plain-English reading comes from the fixed abbreviation table and is
-    // always shown, even when the local model is off or unavailable.
     const en = b.english ? '<div class="en-line">' + esc(b.english) + '</div>' : '';
     if (b.llm_status !== 'done' || !b.llm_text) {
       const why = {pending: 'model still working…', unavailable: 'model unavailable', skipped: '', error: 'model error'}[b.llm_status];
@@ -384,15 +473,16 @@
     t.value = text;
     document.getElementById('literal').checked = !!literal;
     showPreview(text, !!literal);
+    showPanel('send');
     t.focus();
   }
   document.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.custom) { document.getElementById('typed').focus(); return; }
+    if (b.dataset.custom) { showPanel('send'); document.getElementById('typed').focus(); return; }
     if (b.dataset.burst) {
       const p = replyCache.get(Number(b.dataset.burst));
-      if (p) useText(p.replies[Number(b.dataset.i)].cw, true);  // suggested replies are already CW
+      if (p) useText(p.replies[Number(b.dataset.i)].cw, true);
     }
   });
 
@@ -409,13 +499,12 @@
     if (!list.length) tb.innerHTML = '<tr><td class="muted" colspan="5">No messages received yet. When a station finishes sending, its message appears here.</td></tr>';
   }
 
-  // ---------------- Setup hints and status pills ----------------
   const setupState = { call: null, rig: null, tx: null };
   function renderSetup() {
     const items = [];
-    if (setupState.call === false) items.push('Your call sign is not set. Open "Your station details" in the Send section and enter it, so the CQ button and automatic identification can use it. No call sign is ever invented.');
-    if (setupState.rig === false) items.push('No radio is connected. You can still listen to the audio being decoded. To see and change the radio frequency, open "Radio: frequency, mode and connection" and use Auto-detect radio or choose your radio and port.');
-    if (setupState.tx === 'nokeyer') items.push('Sending is enabled, but no keying port is available, so nothing can be sent. Set key_device in the station config file (or start with --key-device) to the serial port that keys the radio.');
+    if (setupState.call === false) items.push('Your call sign is not set. Open Send, then "Your station details", and enter it so the CQ button and automatic identification can use it. No call sign is ever invented.');
+    if (setupState.rig === false) items.push('No radio is connected. You can still listen to the audio being decoded. Open Radio to use Auto-detect radio or choose your radio and port.');
+    if (setupState.tx === 'nokeyer') items.push('Sending is on, but no keying port is available, so nothing can be sent. Set key_device in the station config file (or start with --key-device) to the serial port that keys the radio.');
     const el = document.getElementById('setup');
     document.getElementById('setuplist').innerHTML = items.map(t => '<li>' + esc(t) + '</li>').join('');
     el.style.display = items.length ? '' : 'none';
@@ -479,6 +568,7 @@
       document.getElementById('in_wpm').value = st.wpm || '';
     }
     if (!st.callsign) document.getElementById('stationedit').open = true;
+    else if (!document.getElementById('stationedit').dataset.touched) document.getElementById('stationedit').open = false;
     document.getElementById('stationinfo').textContent =
       'Your station: call sign ' + (st.callsign || 'not set') + ', name ' + (st.name || 'not set') +
       ', location ' + (st.qth || 'not set') + ', sending speed ' + st.wpm + ' WPM' +
@@ -499,8 +589,6 @@
     }).catch(() => {});
   });
 
-
-  // ---------------- Phase 3 UI ----------------
   let rigFreq = null, rigMode = '';
   function fmtHz(hz) { return (hz / 1e6).toFixed(4) + ' MHz (' + Math.round(hz) + ' Hz)'; }
   let rigPitch = 700;
@@ -534,6 +622,12 @@
       cap.textContent = 'Live listening picture: the sound being received now, from 0 to 3000 Hz. Connect a radio to label this with radio frequencies and to click a signal to tune.';
     }
   }
+  function markBand() {
+    document.querySelectorAll('#bands button').forEach(b => {
+      const hz = Number(b.dataset.hz);
+      b.classList.toggle('here', !!(rigFreq && Math.abs(rigFreq - hz) < 15000));
+    });
+  }
   function showRig(r) {
     const st = document.getElementById('rigstatus');
     st.textContent = r.connected ? r.status + (r.device ? ' on ' + r.device : '') : (r.status || 'Radio not connected');
@@ -542,6 +636,8 @@
     rp.textContent = r.connected ? 'Radio: connected' + (r.freq_hz ? ', ' + (r.freq_hz / 1e6).toFixed(4) + ' MHz' : '') + (r.mode ? ' ' + r.mode : '') : 'Radio: not connected';
     rp.className = 'pill ' + (r.connected ? 'ok' : 'warnp');
     document.getElementById('rigsummary').textContent = r.connected ? '' : '(no radio connected)';
+    const radiobox = document.getElementById('radiobox');
+    if (!radiobox.dataset.touched) radiobox.open = !r.connected;
     setupState.rig = !!r.connected;
     renderSetup();
     document.getElementById('rigfreq').textContent = r.connected && r.freq_hz ? fmtHz(r.freq_hz) : '— (radio not connected)';
@@ -552,13 +648,14 @@
     const fn = document.getElementById('freqnow');
     const th = document.getElementById('tunehint');
     if (r.connected && r.freq_hz) {
-      fn.textContent = 'Radio frequency: ' + (r.freq_hz / 1e6).toFixed(4) + ' MHz' + (r.mode ? '  ' + r.mode : '');
-      th.textContent = 'Use the buttons or type a frequency. Click a signal on either picture to listen to it. Changing frequency only tunes the radio; it does not transmit.';
+      fn.textContent = (r.freq_hz / 1e6).toFixed(4) + ' MHz' + (r.mode ? '  ' + r.mode : '');
+      th.textContent = 'Use a band button, the step buttons, or type a frequency. Click a signal on either picture to listen to it. Changing frequency only tunes the radio; it does not transmit.';
     } else {
       fn.textContent = 'Radio frequency: not connected';
       th.textContent = 'Connect a radio below to choose a frequency from this page or from a phone on the same network.';
     }
     updateScale();
+    markBand();
     const c = document.getElementById('rigcontrols');
     const names = {AF:'Volume (AF)', RF:'RF gain', CWPITCH:'CW pitch (Hz)', IF:'IF shift (Hz)', AGC:'AGC', NB:'Noise blanker', NR:'Noise reduction', ANF:'Auto notch'};
     let h = '';
@@ -612,9 +709,23 @@
   document.getElementById('stepdn').addEventListener('click', () => stepBy(-100));
   document.getElementById('stepup').addEventListener('click', () => stepBy(100));
   document.getElementById('stepupk').addEventListener('click', () => stepBy(1000));
+  function parseFreq(v) {
+    v = String(v || '').trim().replace(',', '.').replace(/\s*(mhz|hz|khz)\s*$/i, m => ' ' + m.trim().toLowerCase());
+    const unit = (v.match(/ (mhz|khz|hz)$/) || [])[1];
+    v = v.replace(/ (mhz|khz|hz)$/, '');
+    if (!v) return '';
+    const n = Number(v);
+    if (!isFinite(n) || n <= 0) return null;
+    if (unit === 'mhz') return Math.round(n * 1e6);
+    if (unit === 'khz') return Math.round(n * 1e3);
+    if (unit === 'hz') return Math.round(n);
+    if (n < 1000) return Math.round(n * 1e6);
+    if (n < 100000) return Math.round(n * 1e3);
+    return Math.round(n);
+  }
   document.getElementById('gotobtn').addEventListener('click', () => {
     const f = parseFreq(document.getElementById('gotofreq').value);
-    if (f === null || f === '') { tuneMsg('Please enter a frequency such as 14.060 (MHz) or 14060000 (Hz).'); return; }
+    if (f === null || f === '') { tuneMsg('Please enter a frequency such as 7.030 (MHz) or 7030000 (Hz).'); return; }
     listenFreq(f);
   });
 
@@ -624,6 +735,7 @@
     document.getElementById('bands').innerHTML = list.map(b =>
       '<button type="button" data-hz="' + b.cw_hz + '">' + esc(b.name) + ' CW<span class="en">' + (b.cw_hz / 1e6).toFixed(3) + ' MHz</span></button>'
     ).join('');
+    markBand();
   }).catch(() => {});
   document.getElementById('bands').addEventListener('click', e => {
     const b = e.target.closest('button');
@@ -634,11 +746,13 @@
   const surveyCtx = surveyCanvas.getContext('2d');
   let surveyPoints = [];
   function drawSurvey() {
-    const w = Math.max(1, Math.floor(surveyCanvas.clientWidth * (window.devicePixelRatio || 1)));
-    const h = Math.max(1, Math.floor(surveyCanvas.clientHeight * (window.devicePixelRatio || 1)));
+    const cssW = Math.max(1, surveyCanvas.clientWidth || surveyCanvas.parentElement.clientWidth || 300);
+    const cssH = Math.max(1, surveyCanvas.clientHeight || 110);
+    const w = Math.max(1, Math.floor(cssW * (window.devicePixelRatio || 1)));
+    const h = Math.max(1, Math.floor(cssH * (window.devicePixelRatio || 1)));
     if (surveyCanvas.width !== w || surveyCanvas.height !== h) { surveyCanvas.width = w; surveyCanvas.height = h; }
     surveyCtx.fillStyle = '#000';
-    surveyCtx.fillRect(0, 0, w, h);
+    surveyCtx.fillRect(0, 0, surveyCanvas.width, surveyCanvas.height);
     const sc = document.getElementById('surveyscale');
     if (!surveyPoints.length) {
       sc.innerHTML = '<span>wider look-around picture (not live)</span>';
@@ -669,6 +783,7 @@
       document.getElementById('surveystatus').textContent = s.status || '';
       document.getElementById('lookstop').style.display = s.running ? '' : 'none';
       if (s.points && s.points.length) surveyPoints = s.points;
+      if (s.running) document.getElementById('lookbox').open = true;
       drawSurvey();
     }).catch(() => {});
   }
@@ -710,6 +825,8 @@
   }
   document.getElementById('modelsearch').addEventListener('input', loadModels);
   loadModels();
+  document.getElementById('radiobox').addEventListener('toggle', e => { if (e.isTrusted) e.target.dataset.touched = '1'; });
+  document.getElementById('stationedit').addEventListener('toggle', e => { if (e.isTrusted) e.target.dataset.touched = '1'; });
   document.getElementById('rigconnect').addEventListener('click', () => {
     const m = document.getElementById('modellist').value;
     const d = document.getElementById('rigport').value;
@@ -717,27 +834,12 @@
     fetch('api/rig/connect?model=' + encodeURIComponent(m) + '&device=' + encodeURIComponent(d) + '&baud=' + encodeURIComponent(b || '0') + '&save=1')
       .then(r => r.json()).then(j => { showRig(j.rig); document.getElementById('rigmsg').textContent = j.ok ? 'Connected and saved in the config.' : j.error; });
   });
-  document.getElementById('radiobox').addEventListener('toggle', e => { if (e.isTrusted) e.target.dataset.touched = '1'; });
-  // Accept MHz (14.060, 14,060, 7.030) or Hz (14060000). Returns Hz or null.
-  function parseFreq(v) {
-    v = String(v || '').trim().replace(',', '.').replace(/\s*(mhz|hz|khz)\s*$/i, m => ' ' + m.trim().toLowerCase());
-    const unit = (v.match(/ (mhz|khz|hz)$/) || [])[1];
-    v = v.replace(/ (mhz|khz|hz)$/, '');
-    if (!v) return '';
-    const n = Number(v);
-    if (!isFinite(n) || n <= 0) return null;
-    if (unit === 'mhz') return Math.round(n * 1e6);
-    if (unit === 'khz') return Math.round(n * 1e3);
-    if (unit === 'hz') return Math.round(n);
-    if (n < 1000) return Math.round(n * 1e6);       // 14.06 or 14 -> MHz
-    if (n < 100000) return Math.round(n * 1e3);     // 14060 -> kHz
-    return Math.round(n);
-  }
   document.getElementById('rigset').addEventListener('click', () => {
     const f = parseFreq(document.getElementById('setfreq').value);
-    if (f === null) { document.getElementById('rigmsg').textContent = 'Please enter a frequency such as 14.060 (MHz) or 14060000 (Hz). Nothing was changed.'; return; }
+    if (f === null) { document.getElementById('rigmsg').textContent = 'Please enter a frequency such as 7.030 (MHz) or 7030000 (Hz). Nothing was changed.'; return; }
     const m = document.getElementById('setmode').value;
-    fetch('api/rig/set?freq=' + encodeURIComponent(f) + '&mode=' + encodeURIComponent(m)).then(r => r.json()).then(j => {
+    const q = (f === '' ? '' : 'freq=' + encodeURIComponent(f) + '&') + 'mode=' + encodeURIComponent(m);
+    fetch('api/rig/set?' + q).then(r => r.json()).then(j => {
       document.getElementById('rigmsg').textContent = j.ok ? 'Radio set.' : j.error;
       pollRig();
     });
@@ -754,7 +856,6 @@
   document.getElementById('rigdetect').addEventListener('click', () => {
     const out = document.getElementById('detectout');
     out.textContent = 'Looking for a radio…';
-    const m = document.getElementById('modellist').value;
     fetch('api/rig/detect').then(r => r.json()).then(j => {
       let h = esc(j.message);
       if (j.matches.length) {
@@ -804,46 +905,53 @@
       document.getElementById('macrotext').value = '';
       loadMacros();
     });
-  });  loadMacros();
+  });
+  loadMacros();
 
-  // ---------------- Sending from the web page ----------------
   let txInfo = { tx_enabled: false, keyer_ready: false, state: 'idle' };
   function showTx(j) {
     txInfo = j;
     const st = document.getElementById('txstate');
+    const help = document.getElementById('txhelp');
     const sb = document.getElementById('sendbtn');
     const tp = document.getElementById('txpill');
     const lp = document.getElementById('lockpill');
+    const card = document.getElementById('txcard');
     lp.style.display = j.lockout ? '' : 'none';
     lp.className = 'pill warnp';
     document.getElementById('lockstate').textContent = j.lockout ? 'Transmit lockout: ON. Nothing can be sent.' : 'Transmit lockout: off.';
     document.getElementById('lockon').style.display = j.lockout ? 'none' : '';
     document.getElementById('lockoff').style.display = j.lockout ? '' : 'none';
+    document.getElementById('txon').style.display = j.tx_enabled ? 'none' : '';
+    document.getElementById('txoff').style.display = j.tx_enabled ? '' : 'none';
+    if (j.tx_enabled) document.getElementById('txconfirm').classList.remove('show');
+    card.className = 'txcard ' + (j.lockout ? 'lock' : (j.tx_enabled ? 'on' : 'off'));
     if (j.lockout) {
-      st.textContent = 'Transmit lockout is ON. Nothing is transmitted, even if sending was enabled.';
-      st.style.color = '#f2cc60';
+      st.textContent = 'Transmit lockout is ON. Nothing is transmitted, even if sending is on.';
+      help.textContent = j.tx_enabled
+        ? 'Sending is allowed, but the lockout is on, so the radio still cannot send. Turn sending off at any time. Turning the lockout off does not turn sending on.'
+        : 'The lockout is on, so the radio cannot send. You can still allow sending, but nothing will transmit until the lockout is off. Turning the lockout off does not turn sending on.';
       sb.disabled = true; sb.textContent = 'Send (lockout on)';
       tp.textContent = 'Sending: blocked by lockout'; tp.className = 'pill warnp';
       setupState.tx = 'lockout';
-      renderSetup();
     } else if (!j.tx_enabled) {
-      st.textContent = 'Sending is OFF. Messages can be previewed, but nothing is transmitted. Start dcw-station with --enable-tx to allow sending.';
-      st.style.color = '';
+      st.textContent = 'Sending is OFF';
+      help.textContent = 'The radio cannot send. You can still listen and preview a message. Turn sending on only when you mean to transmit.';
       sb.disabled = true; sb.textContent = 'Send (sending is off)';
       tp.textContent = 'Sending: OFF'; tp.className = 'pill ok';
       setupState.tx = 'off';
     } else if (!j.keyer_ready) {
-      st.textContent = 'Sending is ENABLED, but no keyer is available (' + j.keyer + '). Nothing can be transmitted.';
-      st.style.color = '#f2cc60';
+      st.textContent = 'Sending is ON, but the radio cannot be keyed yet';
+      help.textContent = 'Sending is on, but no keyer is available (' + j.keyer + '). Nothing can be transmitted.';
       sb.disabled = true; sb.textContent = 'Send (no keyer)';
-      tp.textContent = 'Sending: enabled, but no keying port'; tp.className = 'pill warnp';
+      tp.textContent = 'Sending: on, but no keying port'; tp.className = 'pill warnp';
       setupState.tx = 'nokeyer';
     } else {
-      st.textContent = 'Sending is ENABLED. Send transmits the message shown above through the keyer (' + j.keyer + ').' +
-        (j.channel_busy ? ' Another station is sending now: a message sent now is held until the channel is clear.' : '');
-      st.style.color = '#ff7b72';
+      st.textContent = 'Sending is ON. The radio can send.';
+      help.textContent = 'Send transmits the message shown below through the keyer (' + j.keyer + ').' +
+        (j.channel_busy ? ' Another station is sending now: a message sent now is held until the channel is clear.' : ' The station listens first and waits if another station is sending.');
       sb.disabled = false; sb.textContent = 'Send';
-      tp.textContent = j.state === 'sending' ? 'Sending: ON, transmitting now' : 'Sending: ON (enabled)'; tp.className = 'pill bad';
+      tp.textContent = j.state === 'sending' ? 'Sending: ON, transmitting now' : 'Sending: ON'; tp.className = 'pill bad';
       setupState.tx = 'on';
     }
     renderSetup();
@@ -859,6 +967,22 @@
   }
   pollTx();
   setInterval(pollTx, 1000);
+  document.getElementById('txon').addEventListener('click', () => {
+    document.getElementById('txconfirm').classList.add('show');
+  });
+  document.getElementById('txcancelbtn').addEventListener('click', () => {
+    document.getElementById('txconfirm').classList.remove('show');
+  });
+  document.getElementById('txconfirmbtn').addEventListener('click', () => {
+    fetch('api/tx?on=1&confirm=1').then(r => r.json()).then(j => {
+      document.getElementById('txconfirm').classList.remove('show');
+      if (!j.ok) document.getElementById('sendresult').textContent = j.error;
+      pollTx();
+    }).catch(() => {});
+  });
+  document.getElementById('txoff').addEventListener('click', () => {
+    fetch('api/tx?on=0').then(() => { pollTx(); });
+  });
   document.getElementById('sendbtn').addEventListener('click', () => {
     const t = document.getElementById('typed').value;
     if (!t.trim()) { document.getElementById('sendresult').textContent = 'Nothing to send.'; return; }
@@ -885,7 +1009,7 @@
     not_sent: 'not sent', held_channel_busy: 'prepared, channel was busy', dry_run: 'practice run, not sent', failed: 'failed', aborted: 'stopped'};
   document.getElementById('lockon').addEventListener('click', () => { fetch('api/lockout?on=1').then(() => { pollTx(); }); });
   document.getElementById('lockoff').addEventListener('click', () => {
-    if (confirm('Turn the transmit lockout off? Sending is still only possible if the program was started with --enable-tx.')) fetch('api/lockout?on=0').then(() => { pollTx(); });
+    if (confirm('Turn the transmit lockout off? This does not turn sending on. The radio still cannot send until you allow sending.')) fetch('api/lockout?on=0').then(() => { pollTx(); });
   });
   function loadRelay() {
     fetch('api/relay').then(r => r.json()).then(j => {
