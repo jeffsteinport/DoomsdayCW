@@ -18,7 +18,8 @@ The raw decoded CW is always shown. A plain-English reading is made from a
 fixed abbreviation table and does not need a language model. An optional
 local model file can add a separate cleanup line.
 .PP
-Sending is off unless the program is started with
+Sending is off unless it is turned on from the web page, or the program
+is started with
 .BR \-\-enable\-tx .
 The hard transmit lockout refuses every send while it is on.
 .SH SOURCES
@@ -56,7 +57,7 @@ Do not use a language model.
 Station config (default ~/.config/doomsdaycw/config).
 .TP
 .B \-\-enable-tx
-Allow sending. Off by default.
+Allow sending at start. Off by default. The web page can also turn sending on or off.
 .TP
 .B \-\-tx-lockout
 Hard transmit lockout: nothing is sent even with \-\-enable\-tx.

@@ -21,10 +21,11 @@
 // (when a local model file is present) runs llama.cpp in-process to clean up
 // and translate completed bursts. The raw decoded CW is always kept and shown.
 //
-// Phase 3 adds radio control and sending. Nothing is keyed unless --enable-tx
-// is given. With it, a message prepared on the web page can be sent through
-// the DTR/RTS keyer, held while another station is sending, and identified
-// automatically with the configured call sign.
+// Phase 3 adds radio control and sending. Nothing is keyed unless the
+// operator enables sending, from the web page or with --enable-tx. A message
+// prepared on the web page can then be sent through the DTR/RTS keyer, held
+// while another station is sending, and identified automatically with the
+// configured call sign. Sending stays off until that explicit action.
 #include "bandsim.hpp"
 #include "cat.hpp"
 #include "config.hpp"
@@ -141,8 +142,8 @@ Options:
   --rig-device PATH radio control serial port (overrides config)
   --rig-baud N      radio control serial speed (overrides config)
   --audio-dir DIR   where received message audio is saved (default <db name>-audio)
-  --enable-tx       allow sending (off by default), including from the web page
-  --tx-lockout      hard transmit lockout: nothing is sent even with --enable-tx
+  --enable-tx       allow sending at start (off by default). The web page can also turn sending on or off
+  --tx-lockout      hard transmit lockout: nothing is sent even if sending is enabled
   --relay           store received messages and forward them later (off by default)
   --hop-freqs LIST  listen on these frequencies in turn, e.g. 7030000,14060000
   --hop-interval S  seconds on each frequency when hopping (default 300)
@@ -155,7 +156,8 @@ Options:
   -h, --help        show this help
 
 Open http://localhost:8073/ on this computer, or http://<this computer>:8073/
-from a phone on the same network. Nothing is sent unless --enable-tx is given.
+from a phone on the same network. Nothing is sent unless sending is turned on
+from the web page or the program is started with --enable-tx.
 )";
 }
 
@@ -562,7 +564,7 @@ int main(int argc, char** argv) {
     auto my_call = [&]() { return station_copy().callsign; };
     TxGate txgate(o.enable_tx);
     if (o.tx_lockout || stcfg.tx_lockout) txgate.set_lockout(true);
-    if (txgate.lockout()) std::printf("transmit lockout: ON (nothing will be sent, even with --enable-tx)\n");
+    if (txgate.lockout()) std::printf("transmit lockout: ON (nothing will be sent, even if sending is enabled)\n");
     std::atomic<bool> relay_on{o.relay};
     std::printf("relay: %s\n", o.relay ? "on (received messages are stored and forwarded later)" : "off");
     {
@@ -763,6 +765,7 @@ int main(int argc, char** argv) {
         std::mutex mu;
         std::atomic<bool> running{false};
         std::atomic<bool> stop{false};
+        std::atomic<bool> keep_operator_freq{false};  ///< operator chose a frequency; do not restore
         std::string status = "Look-around has not been run yet.";
         std::string error;
         double from_hz = 0, to_hz = 0, step_hz = 500;
@@ -887,9 +890,38 @@ int main(int argc, char** argv) {
         }
         std::printf("sending: ENABLED (--enable-tx), keyer: %s\n", tx.key_desc.c_str());
     } else {
-        std::printf("sending: off (start with --enable-tx to allow sending)\n");
+        tx.key_desc = "not opened: sending is off";
+        std::printf("sending: off (turn sending on from the web page, or start with --enable-tx)\n");
     }
-    const bool keyer_ready = txgate.enabled() && tx.key != nullptr;
+    auto keyer_is_ready = [&]() { return txgate.enabled() && tx.key != nullptr; };
+    auto open_keyer_locked = [&]() {
+        // Caller holds tx.mu. Opening puts the key up.
+        if (tx.key) return;
+        if (key_device.empty()) {
+            tx.key_desc = "no keying port configured";
+            return;
+        }
+        if (key_line_s != "dtr" && key_line_s != "rts") {
+            tx.key_desc = "key_line must be dtr or rts";
+            return;
+        }
+        tx.key = std::make_unique<SerialKeyOutput>(key_device, key_line_s == "rts" ? KeyLine::Rts : KeyLine::Dtr, key_invert);
+        std::string err;
+        if (tx.key->open(err)) tx.key_desc = tx.key->describe();
+        else { tx.key_desc = "cannot use keying port: " + err; tx.key.reset(); }
+    };
+    auto close_keyer_locked = [&]() {
+        // Caller holds tx.mu. Release the key, then close the port.
+        if (!tx.key) {
+            tx.key_desc = "not opened: sending is off";
+            return;
+        }
+        std::string ignored;
+        tx.key->set(false, ignored);
+        tx.key->close();
+        tx.key.reset();
+        tx.key_desc = "not opened: sending is off";
+    };
 
     // Identification timer that survives restarts and is shared with
     // "dcw-rig send": saved in <config>.id-state as a wall-clock time.
@@ -960,7 +992,12 @@ int main(int argc, char** argv) {
         j += "\"wpm_source\":\"" + std::string(last_heard_wpm.load() > 0 ? "matched to the other station" : "default") + "\",";
         j += "\"channel_busy\":" + std::string(channel_is_busy() ? "true" : "false") + ",";
         j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
-        j += "\"keyer_ready\":" + std::string(keyer_ready ? "true" : "false");
+        bool ready = false;
+        {
+            std::lock_guard<std::mutex> lk(tx.mu);
+            ready = keyer_is_ready();
+        }
+        j += "\"keyer_ready\":" + std::string(ready ? "true" : "false");
         return j + "}";
     };
 
@@ -988,11 +1025,18 @@ int main(int argc, char** argv) {
         j += "\"config_loaded\":" + std::string(stcfg.loaded ? "true" : "false") + ",";
         j += "\"config_path\":\"" + json_escape(cfg_path) + "\",";
         j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
-        j += "\"keyer_ready\":" + std::string(keyer_ready ? "true" : "false") + ",";
-        j += "\"keyer\":\"" + json_escape(txgate.enabled() ? tx.key_desc : "not opened: sending is off") + "\",";
-        j += "\"keying\":\"" + json_escape(!txgate.enabled() ? "sending off: start dcw-station with --enable-tx to send from the web page"
-                                              : keyer_ready ? "web page sending is connected to the keyer"
-                                                            : "sending enabled, but no keyer: " + tx.key_desc) + "\"";
+        bool ready = false;
+        std::string key_desc;
+        {
+            std::lock_guard<std::mutex> tlk(tx.mu);
+            ready = keyer_is_ready();
+            key_desc = tx.key_desc;
+        }
+        j += "\"keyer_ready\":" + std::string(ready ? "true" : "false") + ",";
+        j += "\"keyer\":\"" + json_escape(txgate.enabled() ? key_desc : "not opened: sending is off") + "\",";
+        j += "\"keying\":\"" + json_escape(!txgate.enabled() ? "sending off: turn sending on from the web page to send"
+                                              : ready ? "web page sending is connected to the keyer"
+                                                            : "sending enabled, but no keyer: " + key_desc) + "\"";
         return HttpResponse::json(j + "}");
     });
     // Save station details entered on the web page (call sign, name, location, speed).
@@ -1129,7 +1173,16 @@ int main(int argc, char** argv) {
         rs.status = "Radio not connected";
         return HttpResponse::json("{\"ok\":true}");
     });
+    // Stop a look-around and leave the radio where the operator asked, instead
+    // of putting it back where the look-around started.
+    auto stop_survey_for_operator_tune = [&]() {
+        if (!survey.running.load() && !survey.th.joinable()) return;
+        survey.keep_operator_freq = true;
+        survey.stop = true;
+        if (survey.th.joinable()) survey.th.join();
+    };
     http.route("/api/rig/set", [&](const HttpRequest& req) {
+        if (!param(req, "freq").empty()) stop_survey_for_operator_tune();
         std::lock_guard<std::mutex> lk(rs.mu);
         if (!rs.connected) {
             return HttpResponse::json("{\"ok\":false,\"error\":\"Radio not connected. Nothing was changed.\"}", 409);
@@ -1163,6 +1216,7 @@ int main(int argc, char** argv) {
     // Click a signal on the listen waterfall: retune so that tone becomes the
     // listening pitch. Receive only; never touches PTT.
     http.route("/api/rig/listen", [&](const HttpRequest& req) {
+        stop_survey_for_operator_tune();
         std::lock_guard<std::mutex> lk(rs.mu);
         if (!rs.connected) {
             return HttpResponse::json("{\"ok\":false,\"error\":\"Radio not connected. Nothing was changed.\"}", 409);
@@ -1240,6 +1294,7 @@ int main(int argc, char** argv) {
         {
             std::lock_guard<std::mutex> lk(survey.mu);
             survey.stop = false;
+            survey.keep_operator_freq = false;
             survey.running = true;
             survey.error.clear();
             survey.status = "Looking around the chosen frequencies. The radio is moving, so copying pauses until this finishes.";
@@ -1309,7 +1364,8 @@ int main(int argc, char** argv) {
                 std::snprintf(b, sizeof b, "Looking around: %zu of %zu frequencies.", survey.done, plan.freqs.size());
                 survey.status = b;
             }
-            if (restore > 0) {
+            const bool keep = survey.keep_operator_freq.load();
+            if (!keep && restore > 0) {
                 std::lock_guard<std::mutex> lk(rs.mu);
                 if (rs.connected) {
                     rs.rig.set_freq(restore);
@@ -1319,7 +1375,8 @@ int main(int argc, char** argv) {
             }
             std::lock_guard<std::mutex> sl(survey.mu);
             survey.running = false;
-            if (survey.stop.load()) survey.status = "Look-around stopped. The radio was put back where it was.";
+            if (keep) survey.status = "Look-around stopped because a frequency was chosen. The radio stayed where you tuned it.";
+            else if (survey.stop.load()) survey.status = "Look-around stopped. The radio was put back where it was.";
             else if (!survey.error.empty()) survey.status = survey.error;
             else survey.status = "Look-around finished. Brighter marks are stronger signals. Click a mark to listen there. The radio was put back where it was.";
         });
@@ -1449,7 +1506,7 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lk(tx.mu);
         std::string j = "{";
         j += "\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false") + ",";
-        j += "\"keyer_ready\":" + std::string(keyer_ready ? "true" : "false") + ",";
+        j += "\"keyer_ready\":" + std::string(keyer_is_ready() ? "true" : "false") + ",";
         j += "\"keyer\":\"" + json_escape(txgate.enabled() ? tx.key_desc : "not opened: sending is off") + "\",";
         j += "\"state\":\"" + tx.state + "\",";
         j += "\"current_cw\":\"" + json_escape(tx.current_cw) + "\",";
@@ -1465,7 +1522,7 @@ int main(int argc, char** argv) {
     http.route("/api/send/status", [&](const HttpRequest&) { return HttpResponse::json(tx_status_json()); });
 
     // Hard transmit lockout. Turning it on is always allowed. Turning it off
-    // does not enable sending by itself: --enable-tx is still required.
+    // does not enable sending by itself: the operator must still turn sending on.
     http.route("/api/lockout", [&](const HttpRequest& req) {
         if (req.params.count("on")) {
             bool on = param(req, "on") == "1";
@@ -1478,6 +1535,60 @@ int main(int argc, char** argv) {
         }
         return HttpResponse::json(std::string("{\"ok\":true,\"lockout\":") + (txgate.lockout() ? "true" : "false") +
                                   ",\"tx_enabled\":" + (txgate.enabled() ? "true" : "false") + "}");
+    });
+
+    // Turn sending on or off from the web page. Enabling requires confirm=1 so
+    // a stray request cannot allow the radio to send. Sending is never saved
+    // as on: a restart starts with sending off unless --enable-tx is given.
+    http.route("/api/tx", [&](const HttpRequest& req) {
+        auto status = [&](bool ok, const std::string& error, int code = 200) {
+            std::lock_guard<std::mutex> lk(tx.mu);
+            std::string j = "{\"ok\":" + std::string(ok ? "true" : "false");
+            j += ",\"error\":\"" + json_escape(error) + "\"";
+            j += ",\"tx_enabled\":" + std::string(txgate.enabled() ? "true" : "false");
+            j += ",\"lockout\":" + std::string(txgate.lockout() ? "true" : "false");
+            j += ",\"keyer_ready\":" + std::string(keyer_is_ready() ? "true" : "false");
+            j += ",\"keyer\":\"" + json_escape(tx.key_desc) + "\"}";
+            return HttpResponse::json(j, code);
+        };
+        if (!req.params.count("on")) return status(true, "");
+        bool on = param(req, "on") == "1";
+        if (on) {
+            if (param(req, "confirm") != "1") {
+                return status(false, "Sending was not turned on. Confirm that the radio can then send.", 400);
+            }
+            {
+                std::lock_guard<std::mutex> lk(tx.mu);
+                open_keyer_locked();
+                txgate.enable();
+            }
+            std::printf("sending: ENABLED from the web page, keyer: %s\n", tx.key_desc.c_str());
+            std::fflush(stdout);
+            return status(true, "");
+        }
+        tx.abort = true;
+        txgate.disable();
+        {
+            std::unique_lock<std::mutex> lk(tx.mu);
+            if (tx.held) {
+                if (tx.held->log_id > 0) {
+                    try { store->update_contact_status(tx.held->log_id, "not_sent", "Not sent: sending was turned off."); } catch (...) {}
+                }
+                if (tx.held->relay_id) {
+                    try { store->set_relay_status(tx.held->relay_id, "stored", "Waiting: sending was turned off."); } catch (...) {}
+                }
+                tx.held.reset();
+                if (!tx.active) tx.state = "idle";
+            }
+            tx.last_result = "Sending is OFF. The radio cannot send.";
+            ++tx.seq;
+            // Wait for a transmission in progress to release the key.
+            tx.cv.wait_for(lk, std::chrono::seconds(3), [&] { return !tx.active; });
+            if (!tx.active) close_keyer_locked();
+        }
+        std::printf("sending: off (turned off from the web page)\n");
+        std::fflush(stdout);
+        return status(true, "");
     });
     http.route("/api/relay", [&](const HttpRequest& req) {
         if (param(req, "on") == "1" || param(req, "on") == "0") relay_on = param(req, "on") == "1";
@@ -1535,7 +1646,7 @@ int main(int argc, char** argv) {
             return reply("not_sent", note, false, 403);
         }
         if (!txgate.enabled()) {
-            std::string note = "Not sent: sending is off. Start dcw-station with --enable-tx to allow sending.";
+            std::string note = "Not sent: sending is off. Turn sending on from the web page to allow the radio to send.";
             log("not_sent", note);
             {
                 std::lock_guard<std::mutex> lk(tx.mu);
@@ -1544,8 +1655,15 @@ int main(int argc, char** argv) {
             }
             return reply("not_sent", note, false, 403);
         }
-        if (!keyer_ready) {
-            std::string note = "Not sent: sending is enabled, but there is no keyer (" + tx.key_desc +
+        bool ready_now = false;
+        std::string key_desc_now;
+        {
+            std::lock_guard<std::mutex> klk(tx.mu);
+            ready_now = keyer_is_ready();
+            key_desc_now = tx.key_desc;
+        }
+        if (!ready_now) {
+            std::string note = "Not sent: sending is enabled, but there is no keyer (" + key_desc_now +
                                "). Set key_device in the config or use --key-device.";
             log("failed", note);
             {
@@ -1782,7 +1900,7 @@ int main(int argc, char** argv) {
             // Relay: when nothing else is waiting, pick the oldest stored
             // message and queue it for forwarding. It is only keyed if sending
             // is allowed, the lockout is off, and the channel is clear.
-            if (!tx.held && !tx.active && relay_on.load() && txgate.allowed() && keyer_ready && !channel_is_busy()) {
+            if (!tx.held && !tx.active && relay_on.load() && txgate.allowed() && keyer_is_ready() && !channel_is_busy()) {
                 try {
                     auto items = store->relay_items("stored", 1);
                     if (!items.empty()) {
@@ -1862,15 +1980,21 @@ int main(int argc, char** argv) {
             // Abort when the program is stopping.
             std::thread watcher([&]() {
                 while (!stop_flag.load()) {
-                    if (g_stop || txgate.lockout()) tx.abort = true;
+                    if (g_stop || txgate.lockout() || !txgate.enabled()) tx.abort = true;
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
             });
-            KeyerResult kr = key_text(id.cw, *tx.key, txgate, kopt, &tx.abort);
+            KeyerResult kr;
+            if (!tx.key) {
+                kr.ok = false;
+                kr.error = "no keyer";
+            } else {
+                kr = key_text(id.cw, *tx.key, txgate, kopt, &tx.abort);
+            }
             stop_flag = true;
             watcher.join();
             std::string ignored;
-            tx.key->set(false, ignored);
+            if (tx.key) tx.key->set(false, ignored);
 
             double done = steady_s();
             ContactEntry e;
@@ -1921,6 +2045,8 @@ int main(int argc, char** argv) {
             tx.state = tx.held ? "held" : "idle";
             tx.last_result = result;
             ++tx.seq;
+            if (!txgate.enabled()) close_keyer_locked();
+            tx.cv.notify_all();
         }
     });
 

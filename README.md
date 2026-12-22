@@ -19,8 +19,8 @@ Raspberry Pi 4 and 5). Pick the file that matches the computer:
 - a Raspberry Pi or other ARM computer that says aarch64 or arm64
 
 Sending stays off after install. Nothing is transmitted unless you later
-start a program with `--enable-tx`. The hard transmit lockout still
-refuses every send while it is on.
+turn sending on from the web page, or start a program with `--enable-tx`.
+The hard transmit lockout still refuses every send while it is on.
 
 The local language model file is optional. The station works without it.
 Decoded CW is shown as received, and the plain-English reading comes from
@@ -108,6 +108,10 @@ From a phone or tablet on the same local network, open:
 http://<this computer's address>:8073/
 ```
 
+The page starts with sending off. To allow the radio to send, open
+**Send**, press **Allow the radio to send**, and confirm. Use **Turn
+sending off** when you want the radio to stop being able to transmit.
+
 To listen to a radio's USB audio later:
 
 ```sh
@@ -126,8 +130,8 @@ To stop the station, go back to the terminal and press Ctrl+C.
 
 An example systemd service for unattended listening is installed as
 `/usr/share/doc/doomsdaycw/doomsdaycw.service`. It is not enabled by
-install. It listens only. It does not pass `--enable-tx`, and it turns
-the hard transmit lockout on.
+install. It listens only. Sending stays off, and it turns the hard
+transmit lockout on.
 
 How to rebuild the packages is in `packaging/README.md`.
 
@@ -367,16 +371,22 @@ control lines.
 
 ### Sending is off by default
 
-Nothing keys or transmits unless sending is explicitly enabled with
-`--enable-tx`. Without it, `dcw-rig send` only shows what would be sent, and
-PTT on is refused. PTT off is always allowed. The web page can send a prepared message through
-the keyer only when `dcw-station` was started with `--enable-tx`; otherwise
-the Send button is disabled and says sending is off. The page shows clearly
-whether sending is enabled. Listen before transmit: if another station is
+Nothing keys or transmits unless sending is explicitly enabled. On
+`dcw-station`, turn sending on from the web page: open **Send**, press
+**Allow the radio to send**, and confirm that the radio can then send.
+**Turn sending off** is on the same card. Sending starts off every time
+the program starts, unless it was started with `--enable-tx`. The command
+line flag is still accepted, and the web page can turn that sending off
+again.
+
+Without sending enabled, `dcw-rig send` only shows what would be sent, and
+PTT on is refused. PTT off is always allowed. The Send button on the web
+page stays disabled while sending is off. Listen before transmit: if another station is
 sending on the channel (or stopped less than 3 seconds ago), the message is
 held, the page says so, and it is sent when the channel is clear. A held
 message can be cancelled, and a transmission in progress can be stopped,
-which releases the key. The hard transmit lockout is planned for Phase 4.
+which releases the key. The hard transmit lockout still blocks every send
+even if sending is on. Turning the lockout on never turns sending on.
 
 ### Sending from the web page
 
@@ -385,7 +395,8 @@ The keying serial port is set with `key_device` in the station config, or
 line, and `invert_key = yes` (or `--invert-key`) keys when the line is low.
 The port is opened only when sending is enabled, and opening it puts the key
 up. If sending is enabled but no keying port is configured or it cannot be
-opened, the page says so and nothing is sent.
+opened, the page says so and nothing is sent. Turning sending off from the
+page releases the key and closes the keying port.
 
 
 ### Build Phase 3
@@ -495,8 +506,11 @@ range, listens briefly at each step, and draws where signals were heard.
 That wider picture is a look-around, not a live waterfall of the whole
 band. Looking around pauses copying until it finishes, then puts the radio
 back. Click a mark to tune there. Looking around and clicking never
-transmit. A station that is silent during the brief listen at its frequency
-can be missed, and a later look-around may show it.
+transmit. Choosing a band, typing a frequency, or clicking a signal stops
+a look-around and leaves the radio on the frequency you chose, instead of
+putting it back where the look-around started. A station that is silent
+during the brief listen at its frequency can be missed, and a later
+look-around may show it.
 
 ### Radio list and auto-detect
 
@@ -557,8 +571,15 @@ radio.
 
 ### Easier to use
 
+- The page is arranged so listening, the decoded text, the radio, and
+  sending can be found without hunting through folds. On a computer screen,
+  listening stays on the left and the radio and send controls stay on the
+  right. On a phone, **Listen**, **Radio**, **Send**, and **Log** are
+  separate pages reached from the buttons at the top and bottom.
 - The top of the page shows **Sending: OFF**, **Sending: ON** or **Sending:
   blocked by lockout**, and **Radio: connected** or **Radio: not connected**.
+- Sending is turned on and off from the **Send** page. Turning it on asks
+  you to confirm that the radio can then send.
 - A **Before you start** box explains in plain words what is missing: no call
   sign, no radio, or sending enabled without a keying port.
 - **Your station details** can be entered on the page (call sign, name,
@@ -568,10 +589,8 @@ radio.
   reading made from the fixed abbreviation table. This is shown even when the
   local model is off. The model's copy of the raw text is available under a
   small fold-out and never replaces the raw text.
-- The radio controls are folded away under **Radio** below the live decode,
-  and the glossary is folded away at the bottom.
-- The frequency can be typed in MHz (`14.060`) or Hz (`14060000`).
-- The top of the page shows the radio frequency, step buttons, band buttons
+- The frequency can be typed in MHz (`7.030`) or Hz (`7030000`).
+- The Radio page shows the radio frequency, step buttons, band buttons
   for the usual CW spots, and a wider look-around picture. Labels are in
   plain words for someone who has not used CW.
 - The contact log keeps one line per sent message. A message that was held or
@@ -585,11 +604,11 @@ These are off by default and were tested only with simulations.
 
 - **Hard transmit lockout.** `--tx-lockout`, `tx_lockout = yes` in the config,
   or the **Turn transmit lockout ON** button on the page. While the lockout is
-  on, nothing is sent, even if the program was started with `--enable-tx`:
-  web sending, relay forwarding, CAT PTT on, and `dcw-rig send` are refused.
-  A transmission in progress is stopped and the key is released. A held
-  message is dropped and logged as not sent. Turning the lockout off never
-  turns sending on by itself. The button saves the setting in the config.
+  on, nothing is sent, even if sending is on: web sending, relay forwarding,
+  CAT PTT on, and `dcw-rig send` are refused. A transmission in progress is
+  stopped and the key is released. A held message is dropped and logged as
+  not sent. Turning the lockout off never turns sending on by itself. The
+  button saves the setting in the config.
 - **Store-and-forward relay.** Start with `--relay`, or turn the relay on from
   the page. Received messages are stored in a relay list on the page. When
   sending is enabled, the lockout is off, a keyer is available and the

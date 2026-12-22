@@ -404,6 +404,18 @@ void test_lockout_and_saved_id() {
     TxGate off;
     off.set_lockout(false);
     CHECK(!off.allowed(), "releasing the lockout does not enable sending");
+    off.enable();
+    CHECK(off.enabled() && off.allowed(), "explicit enable allows sending when lockout is off");
+    off.set_lockout(true);
+    CHECK(off.enabled() && !off.allowed(), "lockout still blocks after sending was enabled");
+    off.set_lockout(false);
+    CHECK(off.allowed(), "releasing lockout leaves sending enabled if it was already on");
+    off.disable();
+    CHECK(!off.enabled() && !off.allowed(), "sending can be turned off again");
+    off.set_lockout(true);
+    CHECK(!off.enabled(), "turning the lockout on does not enable sending");
+    off.set_lockout(false);
+    CHECK(!off.enabled() && !off.allowed(), "turning the lockout off does not enable sending");
 
     IdentificationTracker t;
     t.note_sent(100, true, false);
